@@ -69,7 +69,7 @@ Which files are changed and ready to commit right now (GIT_STATUS)? If nothing, 
 ## 4. Blockers
 What prevented completion? List specific issues, missing information, or dependencies. If none, say "No blockers."
 
-After the blockers, write the line `Waits on you:` ON ITS OWN LINE, then one bullet per thing only the user can do (a decision, a credential rotation, a file to copy, an approval), each bullet naming the thing and the action. Write `Waits on you: none` when there is nothing. The spelling is exact because `borg next`, `borg link` and the arrival brief read this list as the user's rows; the shape is:
+After the blockers, write the line `Waits on you:` ON ITS OWN LINE, then one bullet per thing only the user can do (a decision, a credential rotation, a file to copy, an approval), each bullet naming the thing and the action. Write `Waits on you: none` when there is nothing. Keep each bullet to one line: the page prints bullets whole and folds any indented line into the item. The next session asks each bullet as an AskUserQuestion (the Decisions rule in `~/.claude/borg-managed.md`), so make every bullet answerable cold. The facts the decision needs belong in `## 2. Accomplished` or `## 3. Ready to Commit`: the exact file, PR or row, the counts, what each option would do, what you could not verify, and your recommendation. The spelling is exact because `borg next`, `borg link` and the arrival brief read this list as the user's rows; the shape is:
 
 ```markdown
 Waits on you:

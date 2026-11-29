@@ -19,9 +19,10 @@ The page, expanded before you read it (the injected command cannot exit non-zero
 
 The user asked to see the board, so show it:
 
-1. Copy the page between the markers byte for byte into ONE fenced block (a fence longer than any backtick run inside the page). No other tool call: no Bash, no jq, no Read.
+1. Copy the page between the markers byte for byte into ONE fenced block (a fence longer than any backtick run inside the page). No other tool call before the block is painted: no Bash, no jq, no Read.
 2. Below the block write plain lines that only restate the page. Line 1 restates the page's Waits on you list (under IN FOCUS) and its WAITING ON YOU section: each item by name, or that the page lists nothing. When WAITING ON YOU reads "what waits on you is listed above", it points at that list, so name the items from it. Line 2 restates the page's closing next line. Add no verdict of your own: never write that nothing waits on the user or that nothing is ready unless the WAITING ON YOU section of the page says so, and then attribute it to the page ("the page lists nothing waiting"). No heading, table or bullets. Inside the block never fix, shorten, reorder or annotate a line; comments go only in these lines. a line ending in `…` stays cut. Do not hard-wrap output.
 3. The page is plain text with no escape bytes. Do not add any.
+4. Then ask. When the page lists anything under Waits on you, follow the paint with the Decisions rule in `~/.claude/borg-managed.md`: ask each item with AskUserQuestion, one question per item, up to 4 per call. Take the items from the `Waits on you:` list of the newest checkpoint in `<repository>/.borg/checkpoints/`, not only from the page, because the page caps items and a cut wait hides inside the `+N more` count. Build each question's context from that checkpoint plus live checks (git, gh, a read-only query), never from the one-line bullet alone. Steps 1–3 stay as written; the questions come after the restating lines.
 
 ## Fallback
 
