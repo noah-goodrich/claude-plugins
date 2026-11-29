@@ -21,7 +21,8 @@ Checked 2026-11-28 by searching a text copy of "Never Split the Difference" supp
 - Correction (2026-11-28, later check): the book does cite the 7-38-55 rule (Ch. 8, "The 7-38-55 Percent Rule"), attributed to Mehrabian: words about 7 percent, tone about 38, body language about 55. The book itself notes it is about forming attitudes and uses it as a guide for spotting mismatches between words and tone. An earlier version of this file wrongly said it was not in the book; that search had stopped at an unrelated match. Cite it as the book's guide, not as a universal law, and note it favors voice and in-person contact over email.
 - "Would it be ridiculous to...": not an exact book phrase. The book suggests provoking a "No" with a mislabeled emotion or a ridiculous question. Keep as our adaptation.
 - "Who else is involved": the book uses behind-the-table, how/what questions instead.
-- Opening at zero: not the book's method. The first Ackerman offer is 65 percent of target.
+- Opening at zero: not the book's method. The first Ackerman offer is 65 percent of target. A 2025 meta-analysis also finds ambitious openers raise impasse; see `supplements.md`.
+- Outside sources added on 2026-11-29 are in `supplements.md`; this file covers only the book.
 - Email word limit and email structure: Claude's own judgment.
 
 ## Not yet checked
