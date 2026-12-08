@@ -167,7 +167,7 @@ setup() {
     [ "$status_val" = "active" ]
 }
 
-@test "project mode: state.json contains last_activity timestamp" {
+@test "project mode: state.json does not store last_activity (derived from git at read time)" {
     _use_fakes
     local proj="$BATS_TMPDIR/myproject3"
     mkdir -p "$proj"
@@ -175,7 +175,7 @@ setup() {
 
     bash "$HOOK" <<< "{\"session_id\":\"s42\",\"cwd\":\"$proj\"}" > /dev/null
     last=$(jq -r '.last_activity' "$(_state_file "$proj")")
-    [ -n "$last" ] && [ "$last" != "null" ]
+    [ "$last" = "null" ]
 }
 
 @test "project mode: state.json records the session_id" {
@@ -234,11 +234,12 @@ setup() {
     fi
 }
 
-@test "project mode: uncommitted reminder appears when state.json has has_uncommitted_changes=true" {
+@test "project mode: uncommitted reminder appears when git status is dirty" {
     _use_fakes
     local proj="$BATS_TMPDIR/myproject8"
-    mkdir -p "$proj/.borg"
-    printf '{"status":"idle","has_uncommitted_changes":true}' > "$proj/.borg/state.json"
+    mkdir -p "$proj"
+    git -C "$proj" init -q
+    printf 'dirty' > "$proj/untracked.txt"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
     run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
