@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Built by scripts/build-plugin.sh — self-contained, no external source deps.
-command -v borg >/dev/null 2>&1 || exit 0
 
 # borg-nanoprobe-guard.sh — PreToolUse hook (matcher: Skill|Write|Edit|MultiEdit|NotebookEdit|Bash): make the
 # borg-nanoprobe fence a gate instead of prose.
