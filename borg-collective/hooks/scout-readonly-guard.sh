@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Built by scripts/build-plugin.sh — self-contained, no external source deps.
-command -v borg >/dev/null 2>&1 || exit 0
 
 # scout-readonly-guard.sh — PreToolUse hook (matcher: Bash): keep borg-scout read-only by enforcement.
 #
