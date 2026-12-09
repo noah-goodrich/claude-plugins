@@ -6,8 +6,8 @@ command -v borg >/dev/null 2>&1 || exit 0
 # "Link up" to the collective: flush state from the session when it ends.
 #
 # Repository sessions:
-# - State update (state.json): status=idle, claude_session_id, last_activity
-# - Tracks has_uncommitted_changes for next session's reminder
+# - State update (state.json): status=idle, claude_session_id
+# - Warns about uncommitted changes (nothing stored: the next session asks git)
 # - Cleans up per-repository skill overlays symlinked during link-down
 # - Nudges on exit if no checkpoint was recorded this session ("run /borg-link-up next time")
 #
@@ -596,6 +596,165 @@ borg_registry_guard() {
 # Fail open: every write below goes through the lib's state helpers, so without it there is nothing to do.
 declare -F _borg_session_mode >/dev/null || exit 0
 
+# shellcheck shell=bash  # lint as bash: bash (hooks, tests) and zsh (borg.zsh) both source this file
+# lib/plan-resolve.sh — the ONE shared plan resolver for shell readers (the Python twin is borg_core/plan_resolve.py).
+#
+# PROJECT_PLAN.md is an untracked link to the in-flight directive (#538), so a worktree made by anything but
+# `borg start` or `drone` (a nanoprobe, a verify run, a plain `git worktree add`) has no link of its own. This
+# resolves the plan the way the old tracked file behaved: every worktree had it.
+#
+#   _borg_plan_resolve <root>     print the plan file's path and return 0, or print nothing and return 1
+#   _borg_plan_inflight <root>    print the physical path of the directive the plan IS (nothing for a plain file)
+#   _borg_phys_path <path>        a path with its directory resolved physically (cd -P)
+#   _borg_plan_link_target <root> print the in-flight link target a new worktree can copy (`drone feature`), or nothing
+#
+# Resolution order:
+#   (a) <root>/PROJECT_PLAN.md when it exists or is a link. A dangling link is returned as is, so the caller's
+#       own dangling-link handling (`-e` on the result, or naming the target) is unchanged.
+#   (b) In a LINKED worktree (its .git is a file; read from .git and commondir, never by forking git): the main
+#       worktree's PROJECT_PLAN.md link target,
+#       when it is a relative path under docs/plans/ and the same path exists in THIS worktree. Directives are
+#       tracked, so the branch has its own copy, as the old tracked file did.
+#   (c) Otherwise no plan.
+# In every case a link into docs/plans/assimilated/ is a finished plan, which is no plan.
+#
+# Written for bash 3.2 and zsh alike: no arrays, no [[ ]], and no variable named `path` (zsh ties it to $PATH).
+
+# A path with its directory resolved physically, so an absolute link, ./docs/..., and /var vs /private/var spellings of
+# the same file compare equal. A missing directory leaves the path as given.
+_borg_phys_path() {
+    local p="$1" d
+    case "$p" in
+        */*) ;;
+        *)
+            printf '%s' "$p"
+            return 0
+            ;;
+    esac
+    d="${p%/*}"
+    [ -n "$d" ] || d=/
+    if d=$(cd -P "$d" 2>/dev/null && pwd -P) && [ -n "$d" ]; then
+        printf '%s/%s' "${d%/}" "${p##*/}"
+    else
+        printf '%s' "$p"
+    fi
+}
+
+# `$1` without leading and trailing whitespace (spaces and tabs), like Python's str.strip() in the twin.
+_borg_plan_trim() {
+    local v="$1"
+    while :; do
+        case "$v" in
+            " "* | "	"*) v="${v#?}" ;;
+            *) break ;;
+        esac
+    done
+    while :; do
+        case "$v" in
+            *" " | *"	") v="${v%?}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$v"
+}
+
+# True (0) when `$1` is a link target that names a finished plan.
+_borg_plan_is_finished() {
+    case "$1" in
+        *docs/plans/assimilated/*) return 0 ;;
+    esac
+    return 1
+}
+
+# `$1`, a link target read from some checkout's PROJECT_PLAN.md, as the relative path another worktree of the same
+# repository can use: prints it and returns 0, or prints nothing and returns 1. Only a relative path under
+# docs/plans/ that does not climb out with `..` and is not a finished plan qualifies; a leading `./` is dropped. The
+# Python twin is `copyable_target`, which returns the same path or "".
+_borg_plan_copy_target() {
+    local copied="${1#./}"
+    case "$copied" in
+        "" | /* | *..*) return 1 ;;
+        docs/plans/*) ;;
+        *) return 1 ;;
+    esac
+    _borg_plan_is_finished "$copied" && return 1
+    printf '%s' "$copied"
+}
+
+# The main worktree's PROJECT_PLAN.md target when `$1` is a linked worktree, or nothing.
+# READ FROM THE FILES, NEVER BY FORKING GIT (the Python twin does the same, and `borg link --local` pins its fork
+# count): a linked worktree's `.git` is a FILE reading `gitdir: <git dir>`, that git dir holds a `commondir` file naming
+# the shared `.git`, and the main worktree is that `.git`'s parent. A main checkout's `.git` is a directory.
+_borg_plan_main_target() {
+    local root="$1" line gdir common main
+    [ -f "$root/.git" ] || return 0
+    IFS= read -r line < "$root/.git" || [ -n "$line" ] || return 0
+    line=$(_borg_plan_trim "$line")
+    case "$line" in gitdir:*) ;; *) return 0 ;; esac
+    gdir=$(_borg_plan_trim "${line#gitdir:}")
+    case "$gdir" in /*) ;; *) gdir="$root/$gdir" ;; esac
+    [ -f "$gdir/commondir" ] || return 0
+    common=""
+    IFS= read -r common < "$gdir/commondir" || [ -n "$common" ] || return 0
+    common=$(_borg_plan_trim "$common")
+    [ -n "$common" ] || return 0
+    case "$common" in /*) ;; *) common="$gdir/$common" ;; esac
+    common=$(_borg_phys_path "$common/x")
+    common="${common%/x}"
+    [ "${common##*/}" = ".git" ] || return 0
+    main="${common%/*}"
+    [ -L "$main/PROJECT_PLAN.md" ] || return 0
+    readlink "$main/PROJECT_PLAN.md" 2>/dev/null || true
+}
+
+_borg_plan_resolve() {
+    local root="${1%/}" plan target copied
+    [ -n "$root" ] || return 1
+    plan="$root/PROJECT_PLAN.md"
+    if [ -L "$plan" ] || [ -e "$plan" ]; then
+        if [ -L "$plan" ] && [ -e "$plan" ]; then
+            target=$(readlink "$plan" 2>/dev/null || true)
+            _borg_plan_is_finished "$target" && return 1
+        fi
+        printf '%s\n' "$plan"
+        return 0
+    fi
+    target=$(_borg_plan_main_target "$root")
+    copied=$(_borg_plan_copy_target "$target") || return 1
+    [ -f "$root/$copied" ] || return 1
+    printf '%s\n' "$root/$copied"
+}
+
+# The in-flight link of the checkout at `$1` in the form a NEW worktree can copy (`drone feature`), or nothing: the
+# checkout's own PROJECT_PLAN.md is a link, the resolver calls it in-flight (not a finished plan, not a dangling link)
+# and its target passes `_borg_plan_copy_target`. The one place the copyable-target checks live.
+_borg_plan_link_target() {
+    local root="${1%/}" target
+    [ -L "$root/PROJECT_PLAN.md" ] || return 0
+    [ -n "$(_borg_plan_inflight "$root")" ] || return 0
+    target=$(readlink "$root/PROJECT_PLAN.md" 2>/dev/null || true)
+    _borg_plan_copy_target "$target" || true
+}
+
+_borg_plan_inflight() {
+    local root="${1%/}" plan target
+    plan=$(_borg_plan_resolve "$root") || return 0
+    if [ -L "$plan" ]; then
+        target=$(readlink "$plan" 2>/dev/null || true)
+        [ -n "$target" ] || return 0
+        case "$target" in /*) ;; *) target="$root/$target" ;; esac
+        _borg_phys_path "$target"
+    elif [ "$plan" != "$root/PROJECT_PLAN.md" ]; then
+        _borg_phys_path "$plan"
+    fi
+}
+# A missing resolver (a stale install; the plugin build always inlines it) skips only the plan checks: the rest of the
+# hook (registry write, memory gate) must still run, so the plan helpers become no-ops.
+if ! declare -F _borg_plan_inflight >/dev/null; then
+    _borg_plan_inflight() { return 0; }
+    _borg_phys_path() { printf '%s' "$1"; }
+fi
+
 # Orchestrator-mode sessions touch no per-repository state: no registry writes,
 # uncommitted-changes scans, or checkpoint nudges. Checkpoints written via
 # /borg-link-up during the session already live at $CWD/.borg/checkpoints/<ts>.md —
@@ -631,11 +790,10 @@ _warn() {
 }
 
 REPOSITORY=$(_borg_find_repository "$CWD")
-NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 PROJ_DIR=$(_borg_resolve_proj_dir "$REPOSITORY" "$CWD")
 
-# Check for uncommitted changes (warn via systemMessage; store flag in state.json)
+# Check for uncommitted changes (warn via systemMessage; nothing is stored: readers ask git)
 UNCOMMITTED=""
 if command -v git >/dev/null 2>&1; then
     if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -646,9 +804,6 @@ fi
 if [[ -n "$UNCOMMITTED" ]]; then
     _warn "▸ WARNING: ${REPOSITORY} has uncommitted changes
   Run /simplify then commit before your next session." "$UNCOMMITTED"
-    DIRTY_FLAG=true
-else
-    DIRTY_FLAG=false
 fi
 
 # Clock divergence check: compare the newest checkpoint filename's encoded timestamp
@@ -681,18 +836,16 @@ if [[ -d "$_cdiv_dir" ]]; then
     fi
 fi
 
-# Write status=idle + session fields + has_uncommitted_changes + clock_divergence to
-# state.json (same atomic tmp+mv write this hook already uses for every other field).
+# Write status=idle + session fields + clock_divergence to state.json (same atomic tmp+mv write this hook already
+# uses for every other field). No last_activity or has_uncommitted_changes: both are derived at read time, and a
+# turn end (the usage-watch sweep's included) is not activity.
 _borg_proj_repo "$REPOSITORY" "$PROJ_DIR"
 _cur_state=$(_borg_state_read "$PROJ_DIR" ${_REPO+"$_REPO"})
 _new_state=$(printf '%s' "$_cur_state" | jq \
     --arg sid "$SESSION_ID" \
-    --arg now "$NOW" \
-    --argjson dirty "$DIRTY_FLAG" \
     --argjson diverged "$CLOCK_DIVERGED" \
     --argjson delta "$CLOCK_DELTA" \
-    '.status = "idle" | .last_activity = $now | del(.waiting_reason) |
-     .has_uncommitted_changes = $dirty |
+    '.status = "idle" | del(.waiting_reason) |
      .clock_divergence = {detected: $diverged, delta_seconds: $delta} |
      (if $sid != "" then .claude_session_id = $sid else . end)')
 _borg_state_write "$PROJ_DIR" "$_new_state" ${_REPO+"$_REPO"} || true
@@ -734,7 +887,12 @@ if [[ -d "$DIRECTIVES_DIR" ]] && command -v git >/dev/null 2>&1; then
         _changed_files=$(git -C "$CWD" diff --name-only HEAD~1 HEAD 2>/dev/null || true)
         if [[ -n "$_changed_files" ]]; then
             _matched_directives=""
+            # The in-flight directive (PROJECT_PLAN.md link target, #538) is the plan, not an open directive.
+            # Compared by physical path so absolute, ./docs and /var vs /private/var spellings all match. In a
+            # linked worktree with no link of its own the resolver names the branch's copy of the directive.
+            _inflight=$(_borg_plan_inflight "$CWD")
             while IFS= read -r -d '' _dfile; do
+                [[ -n "$_inflight" && "$(_borg_phys_path "$_dfile")" == "$_inflight" ]] && continue
                 _dname="${_dfile##*/}"
                 # Extract only the ## Key Files section lines
                 _key_files=$(awk '

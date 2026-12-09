@@ -140,14 +140,14 @@ setup() {
     [ "$val" = "idle" ]
 }
 
-@test "project mode: state.json contains last_activity" {
+@test "project mode: state.json does not store last_activity (derived at read time)" {
     _use_fakes
     local proj="$BATS_TMPDIR/myproject3"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
     val=$(jq -r '.last_activity' "$(_state_file "$proj")")
-    [ -n "$val" ] && [ "$val" != "null" ]
+    [ "$val" = "null" ]
 }
 
 @test "project mode: session_id stored in state.json" {
@@ -160,17 +160,17 @@ setup() {
     [ "$val" = "sess-abc" ]
 }
 
-@test "project mode: has_uncommitted_changes=false when no git repo" {
+@test "project mode: has_uncommitted_changes is not stored when no git repo" {
     _use_fakes
     local proj="$BATS_TMPDIR/myproject5"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
     val=$(jq -r '.has_uncommitted_changes' "$(_state_file "$proj")")
-    [ "$val" = "false" ]
+    [ "$val" = "null" ]
 }
 
-@test "project mode: has_uncommitted_changes=false on clean git repo" {
+@test "project mode: no uncommitted warning on clean git repo" {
     _use_fakes
     local proj="$BATS_TEST_TMPDIR/clean-repo"
     mkdir -p "$proj"
@@ -179,12 +179,12 @@ setup() {
     git -C "$proj" config user.name "borg test"
     git -C "$proj" commit --allow-empty -m "init" -q
 
-    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
-    val=$(jq -r '.has_uncommitted_changes' "$(_state_file "$proj")")
-    [ "$val" = "false" ]
+    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
+    [ "$status" -eq 0 ]
+    if printf '%s' "$output" | grep -qi "uncommitted"; then return 1; fi
 }
 
-@test "project mode: has_uncommitted_changes=true on dirty git repo" {
+@test "project mode: uncommitted warning on dirty git repo, nothing stored" {
     _use_fakes
     local proj="$BATS_TEST_TMPDIR/dirty-repo"
     mkdir -p "$proj"
@@ -195,9 +195,11 @@ setup() {
     printf 'change\n' > "$proj/file.txt"
     git -C "$proj" add "$proj/file.txt"
 
-    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
+    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
+    [ "$status" -eq 0 ]
+    printf '%s' "$output" | grep -qi "uncommitted"
     val=$(jq -r '.has_uncommitted_changes' "$(_state_file "$proj")")
-    [ "$val" = "true" ]
+    [ "$val" = "null" ]
 }
 
 # ---------------------------------------------------------------------------

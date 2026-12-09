@@ -149,7 +149,7 @@ Before editing anything, read in order:
 
 0. **Project knowledge** from the brief (if the orchestrator supplied it) — read it FIRST and prefer
    it over re-reading the repo. It is distilled prior art; trust it and only spot-check.
-1. `<repo_path>/PROJECT_PLAN.md` (if present) — current objectives and acceptance criteria.
+1. The plan (if present), found with `borg checkpoint-prepare --plan-path --cwd <repo_path>`, which prints its path or nothing (a worktree has no `PROJECT_PLAN.md` link of its own) — current objectives and acceptance criteria.
 2. The newest file in `<repo_path>/.borg/checkpoints/` — last session's state.
 3. Any active directives in `<repo_path>/docs/plans/directives/` relevant to your task.
 4. `<repo_path>/CLAUDE.md` — repository conventions and constraints.
@@ -192,6 +192,15 @@ The registry-by-name resolution in `drone.zsh` is cwd-independent; `drone exec <
 is the only correct invocation form from a nanoprobe context. If you need to run a host command
 inside `<repo_path>` (rare — prefer `drone exec`), use `run-in <repo_path> <cmd>` or an absolute path.
 
+## Tidy before push
+
+After your last edit, and before the final verify and push:
+
+1. Re-read the whole branch diff (`git diff <base>...HEAD`, not just the last commit) and tidy what it shows: duplication, a simpler form, dead code, comments that no longer match the code.
+2. Run `borg chores run` and correct the stale mentions it lists (a removed name still cited in a doc or comment).
+
+Skip this step for a docs-only change, or when the brief says "fix findings only". It needs no skill and no slash command. The first `git push` or `gh pr create` on a branch may be stopped once with a reminder of this step; run `borg chores run` and retry, and the retry goes through.
+
 ## Verify before completion
 
 Run the repository's verification command and confirm it passes. Common forms:
@@ -199,7 +208,7 @@ Run the repository's verification command and confirm it passes. Common forms:
 - `drone exec <repository> -- pytest`
 - `drone exec <repository> -- npm test`
 - `drone exec <repository> -- ruff check . && drone exec <repository> -- mypy`
-- Whatever `PROJECT_PLAN.md` specifies under "verification".
+- Whatever the plan (found as in Read first) specifies under "verification".
 
 Do not declare completion if verification fails. Report the failure in your final message and exit.
 
