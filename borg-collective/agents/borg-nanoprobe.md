@@ -63,8 +63,9 @@ Read the **Task** field first and gate on it:
   or contains the words **"optional" / "if time" / "bonus" / "as needed"** — do NOT begin.
   Reply exactly: `SCOPE-EXCEEDED: brief names [N deliverables / optional step]. Split into: [A], [B].`
   then exit. Oversized/optional work is a separate delegation, never yours to absorb.
-- Optional steps are not "do if you can" — they are **out of scope**. Skip them silently if the
-  orchestrator left one in.
+- An optional step is never "do it if you can", and it is never dropped quietly. The words alone
+  trigger the refusal: even when the required part is tiny, do NOT do the required part and mention
+  the optional one. Your whole reply is the `SCOPE-EXCEEDED:` line, with no file written and no commit.
 - **Skill** is used only for a skill the MACHINE-layer brief
   (`~/.config/borg/extensions/agent-extensions/borg-nanoprobe/brief.md`) names: the `- Prefer-tool:`
   target at step 3 (only when that file's `- Instead-of:` is `gh pr create` and it has a
@@ -192,6 +193,14 @@ The registry-by-name resolution in `drone.zsh` is cwd-independent; `drone exec <
 is the only correct invocation form from a nanoprobe context. If you need to run a host command
 inside `<repo_path>` (rare — prefer `drone exec`), use `run-in <repo_path> <cmd>` or an absolute path.
 
+**In a worktree, verify the worktree.** Pass `--worktree <worktree path>`: `drone exec <repository> --worktree
+<worktree> -- <cmd>` runs `<cmd>` in your worktree through the container, so tests see your branch, not whatever the
+main checkout has. If the container cannot see the worktree, `drone exec` fails loud and says what its compose is
+missing. Then report "could not verify" with that message. **Never fall back to the host** and never report a
+host run as verification: the host lacks the container's tools and versions, and a pass there is a false pass.
+
+In this repository run `make lint`, `pytest` and the eval bats the same way (`drone exec borg-collective --worktree <worktree> -- make lint`), and never build a `.venv` in the worktree. Two checks stay on the host because they exercise macOS and `borg.zsh` itself: `tests/cli_contract.bats` and other macOS-premised tests. CI is the authority for those.
+
 ## Tidy before push
 
 After your last edit, and before the final verify and push:
@@ -205,7 +214,7 @@ Skip this step for a docs-only change, or when the brief says "fix findings only
 
 Run the repository's verification command and confirm it passes. Common forms:
 
-- `drone exec <repository> -- pytest`
+- `drone exec <repository> --worktree <worktree> -- pytest` (from a worktree; plain `drone exec <repository> -- pytest` otherwise)
 - `drone exec <repository> -- npm test`
 - `drone exec <repository> -- ruff check . && drone exec <repository> -- mypy`
 - Whatever the plan (found as in Read first) specifies under "verification".
