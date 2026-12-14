@@ -218,6 +218,16 @@
         ]
       },
       {
+        "matcher": "Bash|Grep|Glob|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/borg-recall-deny.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Workflow",
         "hooks": [
           {
