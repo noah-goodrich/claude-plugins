@@ -1,6 +1,6 @@
 {
   "name": "borg-collective",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "description": "The cognitive-load layer for parallel AI coding — skills and lifecycle hooks for sustainable AI-assisted development.",
   "author": {
     "name": "Noah Goodrich"
