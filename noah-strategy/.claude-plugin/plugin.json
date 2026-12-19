@@ -1,9 +1,9 @@
 {
   "name": "noah-strategy",
-  "version": "0.1.11",
-  "description": "Strategic analysis and executive brief production. Build-vs-buy evaluations, competitive landscape analysis, technology assessments, and architecture decision records.",
+  "version": "0.1.12",
+  "description": "Strategic analysis and executive brief production, plus negotiation planning. Build-vs-buy evaluations, competitive landscape analysis, technology assessments, architecture decision records, and Voss-style negotiation drafts.",
   "author": {
     "name": "Noah Goodrich"
   },
-  "keywords": ["strategy", "analysis", "executive-brief", "build-vs-buy", "competitive-analysis"]
+  "keywords": ["strategy", "analysis", "executive-brief", "build-vs-buy", "competitive-analysis", "negotiation"]
 }
