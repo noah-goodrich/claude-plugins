@@ -19,14 +19,14 @@ HOOK="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/borg-link-up.sh"
 
 _fake() {
     local name="$1" body="${2:-exit 0}"
-    local bin="$BATS_TMPDIR/fakes/bin"
+    local bin="$BATS_TEST_TMPDIR/fakes/bin"
     mkdir -p "$bin"
     printf '#!/usr/bin/env bash\n%s\n' "$body" > "$bin/$name"
     chmod +x "$bin/$name"
 }
 
 _use_fakes() {
-    export PATH="$BATS_TMPDIR/fakes/bin:$PATH"
+    export PATH="$BATS_TEST_TMPDIR/fakes/bin:$PATH"
 }
 
 
@@ -44,18 +44,15 @@ _state_file() {
     fi
 }
 setup() {
-    export BATS_TMPDIR="${BATS_TMPDIR:-/tmp}"
-    rm -rf "$BATS_TMPDIR/fakes"
-    mkdir -p "$BATS_TMPDIR/fakes/bin"
+    mkdir -p "$BATS_TEST_TMPDIR/fakes/bin"
 
     _fake borg "exit 0"
 
-    export BORG_ORCHESTRATOR_ROOT="$BATS_TMPDIR/orchestrator-root"
-    export BORG_DIR="$BATS_TMPDIR/borg"
+    export BORG_ORCHESTRATOR_ROOT="$BATS_TEST_TMPDIR/orchestrator-root"
+    export BORG_DIR="$BATS_TEST_TMPDIR/borg"
     export BORG_REGISTRY="$BORG_DIR/registry.json"
-    export HOME="$BATS_TMPDIR/home"
-    export XDG_STATE_HOME="$BATS_TMPDIR/state"
-    rm -rf "$XDG_STATE_HOME"
+    export HOME="$BATS_TEST_TMPDIR/home"
+    export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
     mkdir -p "$HOME/.claude" "$HOME/.config/borg" "$BORG_DIR"
     # No registry file by default — hooks fall back to CWD-based project resolution
 }
@@ -65,7 +62,7 @@ setup() {
 # ---------------------------------------------------------------------------
 
 @test "guard: exits 0 when borg is not in PATH" {
-    rm -f "$BATS_TMPDIR/fakes/bin/borg"
+    rm -f "$BATS_TEST_TMPDIR/fakes/bin/borg"
     _use_fakes
 
     run bash "$HOOK" <<< '{}'
@@ -73,7 +70,7 @@ setup() {
 }
 
 @test "guard: no output when borg absent" {
-    rm -f "$BATS_TMPDIR/fakes/bin/borg"
+    rm -f "$BATS_TEST_TMPDIR/fakes/bin/borg"
     _use_fakes
 
     run bash "$HOOK" <<< '{}'
@@ -102,18 +99,18 @@ setup() {
 
 @test "orchestrator mode: exits 0" {
     _use_fakes
-    mkdir -p "$BATS_TMPDIR/orchestrator-root"
+    mkdir -p "$BATS_TEST_TMPDIR/orchestrator-root"
 
-    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TMPDIR/orchestrator-root\"}"
+    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TEST_TMPDIR/orchestrator-root\"}"
     [ "$status" -eq 0 ]
 }
 
 @test "orchestrator mode: does not create state.json" {
     _use_fakes
-    mkdir -p "$BATS_TMPDIR/orchestrator-root"
+    mkdir -p "$BATS_TEST_TMPDIR/orchestrator-root"
 
-    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TMPDIR/orchestrator-root\"}" > /dev/null
-    [ ! -f "$BATS_TMPDIR/orchestrator-root/.borg/state.json" ]
+    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TEST_TMPDIR/orchestrator-root\"}" > /dev/null
+    [ ! -f "$BATS_TEST_TMPDIR/orchestrator-root/.borg/state.json" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -122,7 +119,7 @@ setup() {
 
 @test "project mode: exits 0" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject"
+    local proj="$BATS_TEST_TMPDIR/myproject"
     mkdir -p "$proj"
 
     run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
@@ -131,7 +128,7 @@ setup() {
 
 @test "project mode: state.json written with status=idle" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject2"
+    local proj="$BATS_TEST_TMPDIR/myproject2"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
@@ -142,7 +139,7 @@ setup() {
 
 @test "project mode: state.json does not store last_activity (derived at read time)" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject3"
+    local proj="$BATS_TEST_TMPDIR/myproject3"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
@@ -152,7 +149,7 @@ setup() {
 
 @test "project mode: session_id stored in state.json" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject4"
+    local proj="$BATS_TEST_TMPDIR/myproject4"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"sess-abc\",\"cwd\":\"$proj\"}" 2>/dev/null
@@ -162,7 +159,7 @@ setup() {
 
 @test "project mode: has_uncommitted_changes is not stored when no git repo" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject5"
+    local proj="$BATS_TEST_TMPDIR/myproject5"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null
@@ -208,17 +205,21 @@ setup() {
 
 @test "cairn absent: exits 0 without crashing" {
     _use_fakes
-    # Ensure cairn is not in PATH
-    local proj="$BATS_TMPDIR/no-cairn-proj"
+    # cairn is never put on PATH by the fakes
+    local proj="$BATS_TEST_TMPDIR/no-cairn-proj"
     mkdir -p "$proj"
 
     run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
     [ "$status" -eq 0 ]
+    # Absent cairn must neither print an error nor stop the hook short of its work
+    [[ "$output" != *"command not found"* ]]
+    [ -f "$(_state_file "$proj")" ]
+    [ "$(jq -r '.status' "$(_state_file "$proj")")" = "idle" ]
 }
 
 @test "cairn absent: state.json still written correctly" {
     _use_fakes
-    local proj="$BATS_TMPDIR/no-cairn-proj2"
+    local proj="$BATS_TEST_TMPDIR/no-cairn-proj2"
     mkdir -p "$proj"
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}" 2>/dev/null

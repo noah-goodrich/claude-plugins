@@ -26,7 +26,7 @@ _str_input() { _lines "$2" | jq -Rs --arg t "$1" '{tool_name:$t, tool_response:.
 # ---------------------------------------------------------------------------
 
 @test "opt-in: disabled (env unset) → exits 0, no output even for 500 lines" {
-    run bash "$HOOK" <<< "$(_obj_input Bash 500)"
+    run env -u TRUNCATE_TOOL_OUTPUT bash "$HOOK" <<< "$(_obj_input Bash 500)"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -63,7 +63,10 @@ _str_input() { _lines "$2" | jq -Rs --arg t "$1" '{tool_name:$t, tool_response:.
     body="$(echo "$output" | jq -r '.hookSpecificOutput.updatedToolOutput')"
     echo "$body" | grep -q "^line 1$"
     echo "$body" | grep -q "^line 500$"
-    echo "$body" | grep -qv "^line 300$"   # a middle line is gone
+    # a middle line is gone (grep -qv would pass on any other line, so test for absence directly)
+    if echo "$body" | grep -q "^line 300$"; then
+        return 1
+    fi
 }
 
 # ---------------------------------------------------------------------------
