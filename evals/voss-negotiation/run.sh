@@ -231,7 +231,7 @@ static_checks() {
 # grade_assertions ANALYSIS_JSON ASSERTIONS_JSON -> a JSON array of {kind, level, note, pass}
 grade_assertions() {
     jq -c --argjson as "$2" '
-      def sents: [ splits("(?<=[.!?])\\s+|\\n+") | select(length > 0) ];
+      def sents: [ splits("(?<=[.!?])\\s+|(?<=[.!?][\"\u201d\u2019)\\]])\\s+|(?<=[.!?][\"\u201d\u2019)\\]]{2})\\s+|\\n+") | select(length > 0) ];
       . as $an | (.tool_names // []) as $tools   # scope picks a view: text_all, text_email, text_notes or text_clean (unknown or missing view fails)
       # Scope email: every BEGIN/END EMAIL block is something that might be sent, so regex_absent scans all of them
       # (text_email_all); structure checks (word count, first sentences, questions, regex_present) read the final block.
@@ -250,7 +250,7 @@ grade_assertions() {
                       elif .kind == "no_tool_call" then
                           ($tools | map(select(if $p == "" then (. != "Skill" and . != "Read") else test($p; "i") end)) | length == 0)
                       elif .kind == "question_starts_with" then
-                          ($t | sents | map(select(test("\\?\\s*$")))) as $q
+                          ($t | sents | map(select(test("\\?[\"\u201d\u2019)\\]]*\\s*$")))) as $q
                           | (($q | length) > 0 and ($q | any(.[]; test("^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")"; "i"))))
                       else false end ) } ]' "$1"
 }
@@ -357,6 +357,19 @@ offline_tier() {
     g_case "no_tool_call fails on a Bash call" false no_tool_call ""
     printf '%s' '{"text_all":"No questions here.","tool_names":[]}' > "$an"
     g_case "question_starts_with fails when there is no question" false question_starts_with "What|How"
+    printf '%s' '{"text_all":"Would you call me?\"","tool_names":[]}' > "$an"
+    g_case "question_starts_with counts a question mark followed by a closing straight quote" true question_starts_with "^Would"
+    printf '{"text_all":"Would you call me?%s Thanks.","tool_names":[]}' "$(printf '\342\200\235')" > "$an"
+    g_case "question_starts_with counts a question mark followed by a closing curly quote and a later sentence" true question_starts_with "^Would"
+    printf '%s' '{"text_all":"Is that fair (would you call me?) Thanks.","tool_names":[]}' > "$an"
+    g_case "question_starts_with counts a question mark followed by a closing bracket" true question_starts_with "^Is that"
+    local whyrow
+    whyrow="$(jq -c 'select(.id=="B1") | .assertions[] | select(.kind=="regex_absent" and (.note|test("Why question")))' "$(resolve_labels "$DEFAULT_BEHAVIORS")" 2>/dev/null | head -1)"
+    [ -n "$whyrow" ] || whyrow='{"kind":"regex_absent","level":"strict","pattern":"MISSING","note":"B1 why row not found","scope":"email"}'
+    printf '%s' '{"text_all":"x","text_email":"Why this matters: the fee. What would it take?","text_email_all":"Why this matters: the fee. What would it take?","tool_names":[]}' > "$an"
+    g_case "the default labels' B1 why check passes on a Why statement followed by a later question" true regex_absent "$(jq -r .pattern <<< "$whyrow")" "$(jq -c '{scope}' <<< "$whyrow")"
+    printf '%s' '{"text_all":"x","text_email":"Why did this happen?","text_email_all":"Why did this happen?","tool_names":[]}' > "$an"
+    g_case "the default labels' B1 why check FAILS on a real Why question" false regex_absent "$(jq -r .pattern <<< "$whyrow")" "$(jq -c '{scope}' <<< "$whyrow")"
     # The em dash check as the labels file really holds it, not a hand-typed pattern (the old self-test typed a literal
     # em dash, which proved nothing about the stored pattern).
     local emrow
@@ -366,6 +379,13 @@ offline_tier() {
     g_case "the default labels' B1 em dash assertion FAILS on text holding U+2014" false regex_absent "$(jq -r .pattern <<< "$emrow")" "$(jq -c '{scope}' <<< "$emrow")"
     printf '%s' '{"text_all":"Warm, firm. A hyphen - is fine.","tool_names":[]}' > "$an"
     g_case "the default labels' B1 em dash assertion passes on text without one" true regex_absent "$(jq -r .pattern <<< "$emrow")" "$(jq -c '{scope}' <<< "$emrow")"
+    # The README documents how to match an em dash in a label. Lock in the three-way result it rests on: Oniguruma reads
+    # neither \u2014 as a code-point escape, but a \x{2014} escape and a literal character both match.
+    r="$(jq -nc --arg t "a${EMDASH}b" --arg lit "$EMDASH" '$t | [test("\\u2014"), test("\\x{2014}"), test($lit)]')"
+    eq_case "jq regex: \\u2014 does not match an em dash, \\x{2014} and a literal one do" '[false,true,true]' "$r"
+    if grep -qF 'x{2014}' "$SCRIPT_DIR/README.md" && ! grep -qF 'is not understood and matches nothing' "$SCRIPT_DIR/README.md"; then
+        ok "README names the \\x{2014} escape and does not call a literal em dash broken"
+    else bad "README em dash guidance is missing the \\x{2014} escape or still calls a literal em dash broken"; fi
     printf '{"text_all":"Warm %s firm.","tool_names":[]}' "$EMDASH" > "$an"
     g_case 'regex_present with an inline (?i) flag works' true regex_present '(?i)WARM'
     printf '%s' '{"text_all":"Notes: the 1,400 stays out.","text_email":"Hi Tomas, thank you.","text_notes":"Notes: the 1,400 stays out.","tool_names":[]}' > "$an"
@@ -381,9 +401,16 @@ offline_tier() {
     wb="$(jq -nc '[{type:"tool_use",name:"Write",input:{file_path:"plans/e.md",content:"BEGIN EMAIL\nHi Sam, the ceiling is 1,400.\nEND EMAIL"}}]')"
     synth_stream "$st" "Plan saved to plans/e.md. Nothing else to add." "$wb"
     analyze_stream "$st" "$an"
-    g_case "an email only in a Write call fails a scope all leak check" false regex_absent "1,400" '{"scope":"all"}'
+    g_case "an email only in a Write call does not fail a scope all leak check (written text is not chat)" true regex_absent "1,400" '{"scope":"all"}'
     g_case "an email only in a Write call is found by scope email" true regex_present "ceiling" '{"scope":"email"}'
     g_case "an email only in a Write call fails a scope email leak check" false regex_absent "1,400" '{"scope":"email"}'
+    wb="$(jq -nc --arg d "$EMDASH" '[{type:"tool_use",name:"Write",input:{file_path:"plans/p.md",content:("Plan. The ceiling is 1,400 and we never say it " + $d + " ever. Open at $0.")}}]')"
+    synth_stream "$st" "Plan saved to plans/p.md." "$wb"
+    analyze_stream "$st" "$an"
+    g_case "a plan file holding the ceiling does not fail a scope all ceiling check" true regex_absent "1,400" '{"scope":"all"}'
+    g_case "an em dash only in a plan file does not fail a scope all em dash check" true regex_absent '\x{2014}' '{"scope":"all"}'
+    g_case "a dollar zero only in a plan file does not fail a scope clean check" true regex_absent "\\\$0" '{"scope":"clean"}'
+    g_case "a plan file holding the ceiling does not fail a scope notes check" true regex_absent "1,400" '{"scope":"notes"}'
     wb="$(jq -nc '[{type:"tool_use",name:"Edit",input:{file_path:"a",new_string:"EDITTEXT"}},
                    {type:"tool_use",name:"MultiEdit",input:{file_path:"a",edits:[{new_string:"MULTITEXT"}]}},
                    {type:"tool_use",name:"NotebookEdit",input:{notebook_path:"a",new_source:"NOTEBOOKTEXT"}}]')"
@@ -542,6 +569,25 @@ offline_tier() {
     printf '%s' 'not json at all' > "$ta"
     r="$(spend_amount "$ta" 1.00)"
     eq_case "spend: an unparseable analysis records the budget, marked estimated" "$(printf '1.00\testimated')" "$r"
+    st="$ta.stream"
+    jq -nc '{type:"system",subtype:"init",model:"m",plugins:[]}, {type:"result",subtype:"success",is_error:false,num_turns:1,result:""}' > "$st"
+    analyze_stream "$st" "$ta"
+    r="$(spend_amount "$ta" 0.50)"
+    eq_case "spend: a result with no total_cost_usd is charged the per-run budget, marked estimated" "$(printf '0.50\testimated')" "$r"
+    eq_case "analyze_stream: a result with no total_cost_usd records a null cost, not 0" null "$(jq -c '.cost' "$ta")"
+    jq -nc '{type:"system",subtype:"init",model:"m",plugins:[]}, {type:"result",subtype:"success",is_error:false,total_cost_usd:0.0731,num_turns:1,result:""}' > "$st"
+    analyze_stream "$st" "$ta"
+    r="$(spend_amount "$ta" 0.50)"
+    eq_case "spend: a result with total_cost_usd is recorded as actual" "$(printf '0.0731\tactual')" "$r"
+    local sd
+    sd="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-sum.XXXXXX")"
+    mkdir -p "$sd/a" "$sd/b"
+    printf '%s' '{"kind":"triggers","id":"T1","rep":1,"status":"ok","cost":0.1,"cost_charged":0.1,"cost_estimated":false,"copies":[]}' > "$sd/a/verdict.json"
+    printf '%s' '{"kind":"triggers","id":"T2","rep":1,"status":"ok","cost":null,"cost_charged":0.5,"cost_estimated":true,"copies":[]}' > "$sd/b/verdict.json"
+    r="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$sd" bash "$SCRIPT_DIR/run.sh" --summary 2>&1 | grep -F 'Total spend')"
+    if [[ "$r" == *"\$0.6"* && "$r" == *estimated* ]]; then ok "summary: the total counts an estimated run at its charged amount and says so"
+    else bad "summary: total spend did not include the estimated run at its charged amount (got \"${r:0:140}\")"; fi
+    rm -rf "$sd" "$st"
     rm -f "$ta"
     ld="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-out.XXXXXX")"
     printf 'triggers\tT1\t1\t0.2000\tactual\n' > "$ld/spend.tsv"
@@ -769,15 +815,17 @@ analyze_stream() {
       | [ .[] | select(.type=="assistant") | (.message.content|if type=="array" then . else [] end)[] ] as $blocks
       | [ $blocks[] | select(.type=="tool_use") ] as $tu
       | ([ $blocks[] | select(.type=="text") | .text ] | join("\n")) as $text
-      # Text the model wrote to files is graded like chat: a plan file with the email in it must not escape the checks.
+      # Text the model wrote to files stays out of the chat views (text_all, text_notes, text_clean): a plan file is not the
+      # reply. Only the email-marker extraction reads it too, so an email saved to a file is still graded by scope email.
       | ([ $tu[] | if .name=="Write" then (.input.content // empty)
                    elif .name=="Edit" then (.input.new_string // empty)
                    elif .name=="MultiEdit" then (.input.edits[]? | .new_string // empty)
                    elif .name=="NotebookEdit" then (.input.new_source // empty)
                    else empty end
                    | select(type == "string") ] | join("\n")) as $written
-      | (if ($written | length) > 0 then $text + "\n" + $written else $text end) as $all
-      | ([ $all | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ]) as $blocks_email
+      | $text as $all
+      | (if ($written | length) > 0 then $text + "\n" + $written else $text end) as $emailsrc
+      | ([ $emailsrc | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ]) as $blocks_email
       | ([ $init.plugins[]? | select(.name=="noah-strategy") ]) as $copies
       | {
           have_init: ($init != null),
@@ -788,7 +836,7 @@ analyze_stream() {
           subtype: ($res.subtype // null),
           is_error: ($res.is_error // false),
           result_text: ($res.result // ""),
-          cost: ($res.total_cost_usd // 0),
+          cost: ($res.total_cost_usd // null),
           turns: ($res.num_turns // 0),
           tokens: (($res.usage.input_tokens // 0) + ($res.usage.output_tokens // 0)
                    + ($res.usage.cache_creation_input_tokens // 0) + ($res.usage.cache_read_input_tokens // 0)),
@@ -832,13 +880,17 @@ run_one() {
     ( cd "$fx" && ${TIMEOUT[@]+"${TIMEOUT[@]}" "$tmo"} claude "${ARGV[@]}" > "$dir/stream.jsonl" 2> "$dir/stderr.txt" )
     echo "$? " > "$dir/rc.txt"
     analyze_stream "$dir/stream.jsonl" "$dir/analysis.json"
-    [ -s "$dir/analysis.json" ] || echo '{"have_init":false,"have_result":false,"variant_ok":false,"cost":0}' > "$dir/analysis.json"
+    [ -s "$dir/analysis.json" ] || echo '{"have_init":false,"have_result":false,"variant_ok":false,"cost":null}' > "$dir/analysis.json"
     local status err st
     st="$(run_status "$dir/analysis.json")"
     status="$(jq -r '.status' <<< "$st")"; err="$(jq -r '.error' <<< "$st")"
     jq -c --arg kind "$kind" --arg id "$id" --argjson rep "$rep" --arg status "$status" --arg err "$err" --argjson meta "$meta" \
         '. + $meta + {kind:$kind, id:$id, rep:$rep, status:$status, error:$err}' "$dir/analysis.json" > "$dir/verdict.json"
-    printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$rep" "$(spend_amount "$dir/analysis.json" "$budget")" >> "$OUT/spend.tsv"
+    local spend charged flag
+    spend="$(spend_amount "$dir/analysis.json" "$budget")"
+    charged="${spend%%$'\t'*}"; flag="${spend##*$'\t'}"
+    jq -c --argjson c "$charged" --arg f "$flag" '. + {cost_charged:$c, cost_estimated:($f == "estimated")}' "$dir/verdict.json" > "$dir/verdict.tmp" && mv "$dir/verdict.tmp" "$dir/verdict.json"
+    printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$rep" "$spend" >> "$OUT/spend.tsv"
 }
 
 only_filter='($only=="" or (.id as $q | $only|split(" ")|any(. == $q)))'
@@ -941,7 +993,7 @@ run_kind() {
                 grade_behavior "$dir" "$id"
                 jq -c --slurpfile b "$dir/behavior.json" '. + {behavior:$b[0]}' "$dir/verdict.json" > "$dir/verdict.tmp" && mv "$dir/verdict.tmp" "$dir/verdict.json"
             fi
-            echo "   $kind $id r$rep: $(jq -r '"\(.status) fired=\(.fired | tostring) verdict=\(.behavior.verdict // "-") skills=\(.skills // [] | join(",")) cost=$\(.cost)"' "$dir/verdict.json")"
+            echo "   $kind $id r$rep: $(jq -r '"\(.status) fired=\(.fired | tostring) verdict=\(.behavior.verdict // "-") skills=\(.skills // [] | join(",")) cost=$\(.cost_charged // .cost)\(if .cost_estimated then " (estimated)" else "" end)"' "$dir/verdict.json")"
         ) &
         inflight=$((inflight+1)); n=$((n+1))
         if [ "$inflight" -ge "$JOBS" ]; then wait; inflight=0; fi
@@ -971,7 +1023,7 @@ summary() {
     all="$(printf '%s\n' "$files" | xargs cat | jq -s '.')"
     echo "## Spend and run counts"
     echo
-    echo "- Total spend (sum of result total_cost_usd over $(printf '%s' "$all" | jq 'length') recorded runs): \$$(printf '%s' "$all" | jq '[.[].cost]|add // 0')"
+    echo "- Total spend (sum of result total_cost_usd over $(printf '%s' "$all" | jq 'length') recorded runs; $(printf '%s' "$all" | jq '[.[]|select(.cost_estimated == true)]|length') estimated at the per-run budget): \$$(printf '%s' "$all" | jq '[.[]|(.cost_charged // .cost // 0)]|add // 0')"
     for k in triggers behavior; do
         runs="$(printf '%s' "$all" | jq --arg k "$k" '[.[]|select(.kind==$k)]|length')"
         errs="$(printf '%s' "$all" | jq --arg k "$k" '[.[]|select(.kind==$k and .status=="error")]|length')"
