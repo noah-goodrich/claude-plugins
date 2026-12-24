@@ -13,7 +13,7 @@ All commands run from the repo root.
 - `bash evals/voss-negotiation/run.sh --skip-model` runs the offline checks only (file shape, JSON validity, label counts, regex compile). No model calls, no spend.
 - `bash evals/voss-negotiation/run.sh --triggers` runs the trigger tier.
 - `bash evals/voss-negotiation/run.sh --behavior` runs the behavior tier.
-- `bash evals/voss-negotiation/run.sh --dry-run` prints what would run and the spend ceiling without calling the model.
+- `bash evals/voss-negotiation/run.sh --dry-run` prints the planned runs, the worst-case spend against the cap, and every `claude` command for both live modes, and calls nothing. It never runs the offline tier.
 - `bash evals/voss-negotiation/run.sh --summary` summarizes recorded results.
 
 ## What each tier proves
@@ -36,7 +36,13 @@ All commands run from the repo root.
 
 ## Spend caps
 
-Default total cap is 12 USD across all tiers, as in the research-tools suite. The harness stops before a run that could cross the cap. Research-tools measured about 0.17 to 0.52 USD per fire run and 0.09 to 0.17 per no-fire run, so 24 trigger runs plus 6 behavior runs should fit; behavior runs with web or tool turns can cost more, so run `--behavior` first if the cap is a worry.
+The default workload is 60 model runs: 48 trigger runs (24 prompts x 2 reps, 0.50 USD per-call cap) and 12 behavior runs (6 cases x 2 reps, 1.00 USD per-call cap). Worst case is 36 USD (24 + 12). The first full run cost about 42 USD, above that worst case (the per-call cap is a limit on a run, not a guarantee), so the default total cap of 12 USD stops a full default run early.
+
+- Every invocation prints the plan (runs x per-call cap per mode, and the total worst case against the cap) before any model run.
+- The total cap (`EVAL_TOTAL_BUDGET_USD`, default 12) counts this invocation only. A run without `--resume` moves the old `out/spend.tsv` aside as `out/spend.<timestamp>.tsv` and starts a new ledger; `--resume` keeps it. The harness stops before a run that could cross the cap.
+- A run with no result event (a timeout kill, an unparseable stream) is recorded at its per-call cap and marked `estimated` in column 5, so the cap never undercounts.
+- When both `--triggers` and `--behavior` are given, behavior runs first: it is the smaller, higher-value set, so a cap stop cannot starve it.
+- To run the whole default workload: `EVAL_TOTAL_BUDGET_USD=45 bash evals/voss-negotiation/run.sh --behavior --triggers`. Lower the per-call caps (`EVAL_MAX_BUDGET_USD`, `EVAL_BEHAVIOR_BUDGET_USD`), `--reps`, `--split` or `--only` to spend less.
 
 ## Label provenance
 

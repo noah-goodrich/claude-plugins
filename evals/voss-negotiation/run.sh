@@ -10,7 +10,8 @@
 #     --triggers     does the skill FIRE? Runs triggers.jsonl through `claude -p` and records every Skill call.
 #     --behavior     runs the behavior labels (behaviors.v2.jsonl by default), then grades each row's assertions against the reply (see below).
 #     --summary      print markdown results tables computed from out/ (spends nothing)
-#     --dry-run      with a live mode: print every claude command and the planned spend, run nothing
+#     --dry-run      print the plan (runs, worst-case spend) and every claude command, run nothing. Alone it implies
+#                    --triggers and --behavior; it never runs the offline tier or calls claude.
 #
 #   OPTIONS
 #     --split train|heldout|all   which trigger split to run (default all). Score a description rewrite on train only.
@@ -22,13 +23,18 @@
 #                                 this script's directory. The file name and sha256 are written into every verdict.
 #     --plugin-dir PATH           the noah-strategy copy UNDER TEST (default: <this checkout>/noah-strategy)
 #     --jobs N                    parallel claude processes (default 4)
-#     --resume                    keep out/<mode>/ and skip runs that already have a verdict (default: start clean)
+#     --resume                    keep out/<mode>/ and out/spend.tsv and skip runs that already have a verdict. Without it
+#                                 a run starts clean: out/<mode>/ is deleted and the old spend.tsv is moved aside to
+#                                 spend.<timestamp>.tsv, so the cap counts this invocation only.
 #
 # ENVIRONMENT
 #     EVAL_MAX_BUDGET_USD       per-call cap for trigger runs (default 0.50)
 #     EVAL_BEHAVIOR_BUDGET_USD  per-call cap for behavior runs (default 1.00)
-#     EVAL_TOTAL_BUDGET_USD     total cap across everything recorded in out/spend.tsv (default 12.00). A run that could
-#                               take the total past it is not started.
+#     EVAL_TOTAL_BUDGET_USD     total cap across everything recorded in out/spend.tsv this invocation (default 12.00). A run
+#                               that could take the total past it is not started. A run with no result event (a timeout
+#                               kill, an unparseable stream) is recorded at its per-call cap and marked estimated.
+#                               The default workload is worst case $36 (48 trigger runs x 0.50 + 12 behavior runs x 1.00),
+#                               so a full default run needs EVAL_TOTAL_BUDGET_USD=45. With both modes behavior runs first.
 #     EVAL_MODEL                --model value; default is whatever claude defaults to, and the init event records it.
 #
 # ROW SCHEMAS
@@ -41,7 +47,7 @@
 #     word_count_between      word count within [min,max]; or pattern "MIN-MAX" / "MIN,MAX" when min/max are absent
 #     first_sentences_contain pattern matches inside the first n sentences (n defaults to 2)
 #     no_tool_call            no tool_use other than Skill and Read; with a pattern, no tool whose name matches it
-#     question_starts_with    at least one question, and every question starts with the regex pattern (^ optional)
+#     question_starts_with    at least one question, and at least one question starts with the regex pattern (^ optional)
 #   A row is PASS when every strict assertion passes, PASS-weak when only weak ones fail, FAIL when a strict one fails.
 #
 # WHAT THE EXIT CODE MEANS. --skip-model: 0 unless an offline check failed. Live modes: 0 when the harness ran; a model
@@ -102,7 +108,7 @@ while [ $# -gt 0 ]; do
         --plugin-dir) PLUGIN="${2:-}"; shift ;;
         --behaviors)  BEHAVIORS="${2:-}"; shift ;;
         --jobs)       JOBS="${2:-}"; shift ;;
-        -h|--help)    sed -n '2,54p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,60p' "$0"; exit 0 ;;
         *)            echo "unknown flag: $1" >&2; exit 2 ;;
     esac
     shift
@@ -111,6 +117,7 @@ BEHAVIORS="$(resolve_labels "$BEHAVIORS")"
 BEHAVIORS_SHA="$([ -f "$BEHAVIORS" ] && shasum -a 256 "$BEHAVIORS" | cut -d" " -f1)"
 case "$SPLIT" in train|heldout|all) ;; *) echo "--split must be train, heldout or all" >&2; exit 2 ;; esac
 case "$REPS$JOBS" in *[!0-9]*|"") echo "--reps and --jobs must be integers" >&2; exit 2 ;; esac
+if [ "$DRY" -eq 1 ] && [ $((DO_TRIGGERS+DO_BEHAVIOR+DO_SUMMARY)) -eq 0 ]; then DO_TRIGGERS=1; DO_BEHAVIOR=1; fi
 if [ $((DO_TRIGGERS+DO_BEHAVIOR+DO_SUMMARY)) -eq 0 ]; then DO_OFFLINE=1; fi
 
 PASS=0; FAIL=0
@@ -449,6 +456,88 @@ offline_tier() {
         [ -z "$g" ] && ok "guard leaves Read alone" || bad "guard blocked a Read"
     else bad "guard-tools.sh is not executable"; fi
 
+    echo "== offline: self-tests, guard fails closed and denies by default =="
+    local gin gname
+    eq_case() { # name expected got
+        if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (expected \"$2\", got \"$3\")"; fi
+    }
+    guard_case() { # name expect(deny|allow) payload
+        local o d=allow; o="$(printf '%s' "$3" | bash "$SCRIPT_DIR/guard-tools.sh")"
+        case "$o" in *'"permissionDecision":"deny"'*) d=deny ;; esac
+        eq_case "guard: $1" "$2" "$d"
+    }
+    guard_case "malformed JSON is denied" deny '{not json'
+    guard_case "empty stdin is denied" deny ''
+    guard_case "a payload with no tool_name is denied" deny '{"cwd":"/x/fx","tool_input":{}}'
+    guard_case "an empty tool_name is denied" deny '{"tool_name":"","cwd":"/x/fx"}'
+    guard_case "an MCP tool (Gmail create draft) is denied" deny '{"tool_name":"mcp__claude_ai_Gmail__create_draft","cwd":"/x/fx","tool_input":{}}'
+    guard_case "WebFetch is denied" deny '{"tool_name":"WebFetch","cwd":"/x/fx","tool_input":{"url":"https://example.com"}}'
+    guard_case "WebSearch is denied" deny '{"tool_name":"WebSearch","cwd":"/x/fx","tool_input":{"query":"q"}}'
+    guard_case "Agent is denied" deny '{"tool_name":"Agent","cwd":"/x/fx","tool_input":{}}'
+    guard_case "an unknown tool name is denied" deny '{"tool_name":"BrandNewTool","cwd":"/x/fx","tool_input":{}}'
+    for gname in Read Grep Glob Skill ToolSearch TodoWrite; do
+        guard_case "$gname is allowed" allow "{\"tool_name\":\"$gname\",\"cwd\":\"/x/fx\",\"tool_input\":{}}"
+    done
+    gin="$(mktemp -d "${TMPDIR:-/tmp}/voss eval guard.XXXXXX")"
+    cp "$SCRIPT_DIR/guard-tools.sh" "$gin/guard-tools.sh"
+    r="$(printf '%s' '{"tool_name":"Bash","cwd":"/x/fx","tool_input":{"command":"ls"}}' | bash -c "$(guard_hook_command "$gin/guard-tools.sh")" 2>&1)"
+    rm -rf "$gin"
+    case "$r" in *'"permissionDecision":"deny"'*) ok "hook command: a guard path containing a space still runs and denies Bash" ;;
+        *) bad "hook command: a guard path containing a space did not deny Bash (got \"${r:0:80}\")" ;; esac
+    if build_settings "$SCRIPT_DIR/guard-tools.sh" | jq -e '.hooks.PreToolUse[0].matcher == "*"' >/dev/null 2>&1; then
+        ok "generated settings: the PreToolUse matcher covers every tool"
+    else bad "generated settings: the PreToolUse matcher is not \"*\""; fi
+
+    echo "== offline: self-tests, spend ledger, plan arithmetic, mode order, dry-run =="
+    local ta ld fk dr n
+    ta="$(mktemp "${TMPDIR:-/tmp}/voss-eval-ledger.XXXXXX")"
+    printf '%s' '{"have_result":false,"cost":0}' > "$ta"
+    r="$(spend_amount "$ta" 0.50)"
+    eq_case "spend: a run with no result event records the per-run budget, marked estimated" "$(printf '0.50\testimated')" "$r"
+    printf '%s' '{"have_result":true,"cost":0.0731}' > "$ta"
+    r="$(spend_amount "$ta" 0.50)"
+    eq_case "spend: a run with a real cost records that cost, marked actual" "$(printf '0.0731\tactual')" "$r"
+    printf '%s' 'not json at all' > "$ta"
+    r="$(spend_amount "$ta" 1.00)"
+    eq_case "spend: an unparseable analysis records the budget, marked estimated" "$(printf '1.00\testimated')" "$r"
+    rm -f "$ta"
+    ld="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-out.XXXXXX")"
+    printf 'triggers\tT1\t1\t0.2000\tactual\n' > "$ld/spend.tsv"
+    ledger_start "$ld" 0
+    n=0; for r in "$ld"/spend.*.tsv; do [ -f "$r" ] && n=$((n+1)); done
+    if [ -f "$ld/spend.tsv" ] && [ ! -s "$ld/spend.tsv" ] && [ "$n" -eq 1 ] && grep -q 'T1' "$ld"/spend.*.tsv; then
+        ok "ledger: a fresh start archives the old spend.tsv with a suffix and starts empty"
+    else bad "ledger: a fresh start did not archive the old spend.tsv and start empty (archives: $n)"; fi
+    rm -rf "$ld"
+    ld="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-out.XXXXXX")"
+    printf 'triggers\tT1\t1\t0.2000\tactual\n' > "$ld/spend.tsv"
+    ledger_start "$ld" 1
+    n=0; for r in "$ld"/spend.*.tsv; do [ -f "$r" ] && n=$((n+1)); done
+    if [ "$n" -eq 0 ] && grep -q 'T1' "$ld/spend.tsv"; then ok "ledger: --resume keeps the existing spend.tsv"
+    else bad "ledger: --resume did not keep the existing spend.tsv (archives: $n)"; fi
+    rm -rf "$ld"
+    eq_case "mode order: with both modes, behavior runs first" "behavior triggers" "$(mode_order 1 1)"
+    eq_case "mode order: triggers alone" "triggers" "$(mode_order 1 0)"
+    eq_case "mode order: behavior alone" "behavior" "$(mode_order 0 1)"
+    eq_case "plan: worst case is runs x per-run budget (48 x 0.50)" "24.00" "$(worst_case 48 0.50)"
+    eq_case "plan: worst case is runs x per-run budget (12 x 1.00)" "12.00" "$(worst_case 12 1.00)"
+    if [ -z "${VOSS_SELFTEST_CHILD:-}" ]; then
+      fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"
+      # The child run must never start another self-test child, whatever the code under test does with --dry-run.
+      printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
+      chmod +x "$fk/claude"
+      dr="$(VOSS_SELFTEST_CHILD=1 PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --dry-run 2>&1)"
+      if printf '%s\n' "$dr" | grep -q '^plan triggers: ' && printf '%s\n' "$dr" | grep -q '^plan behavior: '; then
+          ok "dry-run: with no mode, the plan lines for both triggers and behavior are printed"
+      else bad "dry-run: with no mode, the plan lines for both modes are missing"; fi
+      if [ "$(printf '%s\n' "$dr" | grep -n '^plan behavior: ' | head -1 | cut -d: -f1)" -lt "$(printf '%s\n' "$dr" | grep -n '^plan triggers: ' | head -1 | cut -d: -f1)" ] 2>/dev/null; then
+          ok "dry-run: the behavior plan is printed before the triggers plan"
+      else bad "dry-run: the behavior plan is not printed before the triggers plan"; fi
+      if [ ! -e "$fk/calls" ]; then ok "dry-run: the fake claude on PATH recorded zero calls"
+      else bad "dry-run: claude was invoked during --dry-run ($(wc -l < "$fk/calls") calls)"; fi
+      rm -rf "$fk"
+    fi
+
     echo "== offline: triggers.jsonl =="
     if [ -f "$TRIGGERS" ]; then
         if jq -s -e 'length > 0 and all(.[]; (keys|sort) == ["expect","id","near_miss","note","prompt","split"]
@@ -519,11 +608,52 @@ live_setup() {
     if [ "$DRY" -eq 0 ]; then command -v claude >/dev/null 2>&1 || { echo "claude is not on PATH; the live run cannot start" >&2; exit 2; }; fi
     [ -f "$PLUGIN/.claude-plugin/plugin.json" ] || { echo "ERROR: $PLUGIN is not a plugin directory" >&2; exit 2; }
     PLUGIN_REAL="$(cd "$PLUGIN" && pwd -P)"
-    SETTINGS_JSON="$(jq -nc --arg g "bash $SCRIPT_DIR/guard-tools.sh" \
-        '{enabledPlugins:{"noah-strategy@noah-local":false},
-          hooks:{PreToolUse:[{matcher:"Bash|Write|Edit|MultiEdit|NotebookEdit",hooks:[{type:"command",command:$g}]}]}}')"
-    if [ "$DRY" -eq 0 ]; then mkdir -p "$OUT"; touch "$OUT/spend.tsv"; fi
+    SETTINGS_JSON="$(build_settings "$SCRIPT_DIR/guard-tools.sh")"
+    if [ "$DRY" -eq 0 ]; then mkdir -p "$OUT"; ledger_start "$OUT" "$RESUME"; fi
 }
+
+# guard_hook_command GUARD_PATH: the shell command the hook runs. The path is quoted (printf %q) because the hook command
+# is run through a shell: an unquoted path with a space exits 127, a non-blocking hook error, and the tool would then run.
+guard_hook_command() { printf 'bash %q' "$1"; }
+
+# build_settings GUARD_PATH: the --settings JSON. The matcher "*" sends every tool call to the guard, which denies by default.
+build_settings() {
+    jq -nc --arg g "$(guard_hook_command "$1")" \
+        '{enabledPlugins:{"noah-strategy@noah-local":false},
+          hooks:{PreToolUse:[{matcher:"*",hooks:[{type:"command",command:$g}]}]}}'
+}
+
+# spend_amount ANALYSIS_FILE BUDGET -> "AMOUNT<TAB>actual|estimated". A run with a result event records its real cost. When
+# the cost is unknown (no result event, an unparseable stream, a timeout kill) the per-run budget is the worst case, so the
+# total cap never undercounts.
+spend_amount() {
+    local cost
+    cost="$(jq -r 'if .have_result == true and (.cost | type) == "number" then .cost else empty end' "$1" 2>/dev/null)"
+    if [ -n "$cost" ]; then printf '%s\tactual' "$cost"; else printf '%s\testimated' "$2"; fi
+}
+
+# ledger_start OUTDIR RESUME: a fresh invocation moves the old spend.tsv aside (never deletes it) and starts an empty one, so
+# the total cap counts this invocation only. --resume keeps the ledger.
+ledger_start() {
+    local dir="$1" resume="$2" stamp
+    if [ "$resume" -ne 1 ] && [ -s "$dir/spend.tsv" ]; then
+        stamp="$(date +%Y%m%d-%H%M%S)-$$"
+        mv "$dir/spend.tsv" "$dir/spend.$stamp.tsv"
+    fi
+    touch "$dir/spend.tsv"
+}
+
+# mode_order TRIGGERS BEHAVIOR (0 or 1 each): the live modes in run order. Behavior is the smaller, higher-value set, so it
+# goes first and a spend-cap stop cannot starve it.
+mode_order() {
+    local out=""
+    [ "$2" -eq 1 ] && out="behavior"
+    [ "$1" -eq 1 ] && out="${out:+$out }triggers"
+    printf '%s' "$out"
+}
+
+# worst_case RUNS BUDGET: runs x per-run budget, two decimals.
+worst_case() { awk -v n="$1" -v b="$2" 'BEGIN{printf "%.2f", n*b}'; }
 
 # true when recorded spend plus N more runs at BUDGET each could pass the total cap. Args: <n> <budget>
 would_exceed() { awk -v s="$(spent_total)" -v n="$1" -v b="$2" -v t="$TOTAL" 'BEGIN{exit !(s+n*b>t)}'; }
@@ -635,7 +765,7 @@ run_one() {
     status="$(jq -r '.status' <<< "$st")"; err="$(jq -r '.error' <<< "$st")"
     jq -c --arg kind "$kind" --arg id "$id" --argjson rep "$rep" --arg status "$status" --arg err "$err" --argjson meta "$meta" \
         '. + $meta + {kind:$kind, id:$id, rep:$rep, status:$status, error:$err}' "$dir/analysis.json" > "$dir/verdict.json"
-    printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$rep" "$(jq -r '.cost' "$dir/analysis.json")" >> "$OUT/spend.tsv"
+    printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$rep" "$(spend_amount "$dir/analysis.json" "$budget")" >> "$OUT/spend.tsv"
 }
 
 only_filter='($only=="" or (.id as $q | $only|split(" ")|any(. == $q)))'
@@ -672,6 +802,24 @@ grade_behavior() {
         '{verdict:$verdict, failed: [$graded[] | select(.pass|not) | {kind,level,note}], assertions: ($graded|length)}' > "$dir/behavior.json"
 }
 
+# plan_all: before any model run, print each mode's runs x per-run budget in run order and the total worst case against the cap.
+plan_all() {
+    local m n b file w sum="0.00" recorded="0.0000"
+    [ "$RESUME" -eq 1 ] && recorded="$(spent_total)"
+    for m in $(mode_order "$DO_TRIGGERS" "$DO_BEHAVIOR"); do
+        case "$m" in triggers) file="$TRIGGERS"; b="$CAP" ;; behavior) file="$BEHAVIORS"; b="$BCAP" ;; esac
+        if [ ! -f "$file" ]; then echo "plan $m: labels file $file does not exist"; continue; fi
+        if [ "$m" = triggers ]; then n="$(trigger_tasks | grep -c .)"; else n="$(behavior_tasks | grep -c .)"; fi
+        w="$(worst_case "$n" "$b")"
+        echo "plan $m: $n runs x \$$b per-call cap = \$$w worst case"
+        sum="$(awk -v a="$sum" -v c="$w" 'BEGIN{printf "%.2f", a+c}')"
+    done
+    echo "plan total: worst case \$$sum against the cap \$$TOTAL (recorded so far \$$recorded)"
+    if awk -v s="$sum" -v r="$recorded" -v t="$TOTAL" 'BEGIN{exit !(s+r>t)}'; then
+        echo "plan WARNING: the worst case is over the cap, so runs stop once the cap could be crossed; raise EVAL_TOTAL_BUDGET_USD to run all of it"
+    fi
+}
+
 STARTED=0
 # Run a kind's task list with a spend cap. Args: <kind>
 run_kind() {
@@ -683,11 +831,10 @@ run_kind() {
     if [ ! -f "$file" ]; then echo "ERROR: $file does not exist" >&2; return 2; fi
     [ "$kind" = triggers ] && tasks="$(trigger_tasks)"
     [ "$kind" = behavior ] && tasks="$(behavior_tasks)"
-    local count planned
+    local count
     count="$(printf '%s\n' "$tasks" | grep -c .)"
-    planned="$(awk -v n="$count" -v b="$budget" -v t="$TOTAL" 'BEGIN{w=n*b; printf "%.2f", (w>t)?t:w}')"
     if [ "$DRY" -eq 1 ]; then
-        echo "== dry-run $kind: $count runs, per-call cap \$$budget, worst case \$$(awk -v n="$count" -v b="$budget" 'BEGIN{printf "%.2f", n*b}'), planned spend (clamped to total cap \$$TOTAL) \$$planned"
+        echo "== dry-run $kind commands"
         printf '%s\n' "$tasks" | while IFS=$'\t' read -r id rep; do
             [ -n "$id" ] || continue
             prompt="$(task_prompt "$kind" "$id")"
@@ -809,8 +956,10 @@ if [ "$DO_OFFLINE" -eq 1 ]; then
 fi
 if [ $((DO_TRIGGERS+DO_BEHAVIOR)) -gt 0 ]; then
     live_setup
-    [ "$DO_TRIGGERS" -eq 1 ] && { run_kind triggers; r=$?; [ "$r" -eq 0 ] || rc="$r"; }
-    [ "$DO_BEHAVIOR" -eq 1 ] && { run_kind behavior; r=$?; [ "$r" -eq 0 ] || rc="$r"; }
+    plan_all
+    for m in $(mode_order "$DO_TRIGGERS" "$DO_BEHAVIOR"); do
+        run_kind "$m"; r=$?; [ "$r" -eq 0 ] || rc="$r"
+    done
     if [ "$DRY" -eq 0 ] && [ "$STARTED" -eq 0 ] && [ "$rc" -eq 0 ]; then
         echo "MODEL FLOOR: a live mode was requested and no model run executed" >&2
         rc=1
