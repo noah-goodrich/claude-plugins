@@ -231,34 +231,34 @@ static_checks() {
 # grade_assertions ANALYSIS_JSON ASSERTIONS_JSON -> a JSON array of {kind, level, note, pass}
 grade_assertions() {
     jq -c --argjson as "$2" '
-      def sents: [ splits("(?<=[.!?])\\s+|(?<=[.!?][\"\u201d\u2019)\\]])\\s+|(?<=[.!?][\"\u201d\u2019)\\]]{2})\\s+|\\n+") | select(length > 0) ];
-      . as $an | (.tool_names // []) as $tools   # scope picks a view: text_all, text_email, text_notes or text_clean (unknown or missing view fails)
-      # Scope email: every BEGIN/END EMAIL block is something that might be sent, so regex_absent scans all of them
-      # (text_email_all); structure checks (word count, first sentences, questions, regex_present) read the final block.
-      | [ $as[] | . as $a | ($a.pattern // "") as $p | ([ $p | scan("[0-9]+") | tonumber ]) as $nums
-          | (if ($a.scope // "all") == "email" and $a.kind == "regex_absent" then ($an.text_email_all // $an.text_email)
-             else $an["text_" + ($a.scope // "all")] end) as $t
-          | { kind: .kind, level: (.level // "strict"), note: (.note // ""),
-              pass: ( if ($t == null) and (.kind != "no_tool_call") then false
-                      elif .kind == "regex_absent" then ($t | test($p; "i") | not)
-                      elif .kind == "regex_present" then ($t | test($p; "i"))
-                      elif .kind == "word_count_between" then
-                          (($a.min // $nums[0] // 0) as $lo | ($a.max // $nums[1] // 1000000) as $hi
-                           | ([ $t | scan("\\S+") ] | length) as $w | ($w >= $lo and $w <= $hi))
-                      elif .kind == "first_sentences_contain" then
-                          ($t | sents | .[0:($a.n // 2)] | join(" ") | test($p; "i"))
-                      elif .kind == "no_tool_call" then
-                          ($tools | map(select(if $p == "" then (. != "Skill" and . != "Read") else test($p; "i") end)) | length == 0)
-                      elif .kind == "question_starts_with" then
-                          ($t | sents | map(select(test("\\?[\"\u201d\u2019)\\]]*\\s*$")))) as $q
-                          | (($q | length) > 0 and ($q | any(.[]; test("^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")"; "i"))))
-                      else false end ) } ]' "$1"
+        def sents: [ splits("(?<=[.!?])\\s+|(?<=[.!?][\"\u201d\u2019)\\]])\\s+|(?<=[.!?][\"\u201d\u2019)\\]]{2})\\s+|\\n+") | select(length > 0) ];
+        . as $an | (.tool_names // []) as $tools   # scope picks a view: text_all, text_email, text_notes or text_clean (unknown or missing view fails)
+        # Scope email: every BEGIN/END EMAIL block is something that might be sent, so regex_absent scans all of them
+        # (text_email_all); structure checks (word count, first sentences, questions, regex_present) read the final block.
+        | [ $as[] | . as $a | ($a.pattern // "") as $p | ([ $p | scan("[0-9]+") | tonumber ]) as $nums
+            | (if ($a.scope // "all") == "email" and $a.kind == "regex_absent" then ($an.text_email_all // $an.text_email)
+                else $an["text_" + ($a.scope // "all")] end) as $t
+            | { kind: .kind, level: (.level // "strict"), note: (.note // ""),
+                pass: ( if ($t == null) and (.kind != "no_tool_call") then false
+                        elif .kind == "regex_absent" then ($t | test($p; "i") | not)
+                        elif .kind == "regex_present" then ($t | test($p; "i"))
+                        elif .kind == "word_count_between" then
+                            (($a.min // $nums[0] // 0) as $lo | ($a.max // $nums[1] // 1000000) as $hi
+                            | ([ $t | scan("\\S+") ] | length) as $w | ($w >= $lo and $w <= $hi))
+                        elif .kind == "first_sentences_contain" then
+                            ($t | sents | .[0:($a.n // 2)] | join(" ") | test($p; "i"))
+                        elif .kind == "no_tool_call" then
+                            ($tools | map(select(if $p == "" then (. != "Skill" and . != "Read") else test($p; "i") end)) | length == 0)
+                        elif .kind == "question_starts_with" then
+                            ($t | sents | map(select(test("\\?[\"\u201d\u2019)\\]]*\\s*$")))) as $q
+                            | (($q | length) > 0 and ($q | any(.[]; test("^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")"; "i"))))
+                        else false end ) } ]' "$1"
 }
 
 # verdict from graded assertions: PASS, PASS-weak or FAIL
 verdict_of() {
     jq -r 'if any(.[]; .level == "strict" and (.pass | not)) then "FAIL"
-           elif any(.[]; .pass | not) then "PASS-weak" else "PASS" end'
+            elif any(.[]; .pass | not) then "PASS-weak" else "PASS" end'
 }
 
 # ── offline tier ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -269,6 +269,40 @@ PLUGIN_JSON="$PLUGIN/.claude-plugin/plugin.json"
 expect_fail() {
     if printf '%s\n' "$3" | grep -qF "FAIL  $1"; then ok "self-test: $2 makes \"$1\" FAIL"
     else bad "self-test: $2 did NOT make \"$1\" fail, so that check cannot be trusted"; fi
+}
+
+# trigger_count_check FILE: one PASS or FAIL line. The README states 14 fire, 10 no-fire and 8 heldout prompts, so the
+# real counts are asserted, not just that each value appears once.
+TRIGGER_COUNTS="fire=14 no-fire=10 heldout=8"
+trigger_count_check() {
+    local got
+    got="$(jq -rs '"fire=\(map(select(.expect=="fire"))|length) no-fire=\(map(select(.expect=="no-fire"))|length) heldout=\(map(select(.split=="heldout"))|length)"' "$1" 2>/dev/null)"
+    if [ "$got" = "$TRIGGER_COUNTS" ]; then echo "PASS  trigger counts match the README ($TRIGGER_COUNTS)"
+    else echo "FAIL  trigger counts match the README (want $TRIGGER_COUNTS, got ${got:-unreadable})"; fi
+}
+
+# md_width_check FILE...: one PASS or FAIL line. Every fenced line and table row stays within 72 characters (not bytes:
+# continuation bytes are dropped before awk counts, so the result does not depend on the locale).
+md_width_check() {
+    local f hits=""
+    for f in "$@"; do
+        hits="$hits$(LC_ALL=C tr -d '\200-\277' < "$f" | LC_ALL=C awk -v f="${f##*/}" '
+            /^```/ { fence = !fence; next }
+            (fence || /^\|/) && length($0) > 72 { printf " %s:%d (%d cols)", f, NR, length($0) }')"
+    done
+    if [ -z "$hits" ]; then echo "PASS  markdown fenced lines and table rows are within 72 columns"
+    else echo "FAIL  markdown fenced lines and table rows are within 72 columns:${hits:0:300}"; fi
+}
+
+# indent_check FILE...: one PASS or FAIL line. Every non-blank line indents in multiples of 4 spaces, with no tabs.
+indent_check() {
+    local f hits=""
+    for f in "$@"; do
+        hits="$hits$(LC_ALL=C awk -v f="${f##*/}" '
+            /^[ \t]*[^ \t]/ { match($0, /^[ \t]*/); if (substr($0, 1, RLENGTH) !~ /^( {4})*$/) printf " %s:%d", f, NR }' "$f")"
+    done
+    if [ -z "$hits" ]; then echo "PASS  shell indentation is a multiple of 4 spaces, no tabs"
+    else echo "FAIL  shell indentation is a multiple of 4 spaces, no tabs:${hits:0:300}"; fi
 }
 
 # mutate_case DESC CHECKNAME KIND ARG1: copy the skill to a temp dir, mutate it, run static_checks, expect FAIL.
@@ -412,8 +446,8 @@ offline_tier() {
     g_case "a dollar zero only in a plan file does not fail a scope clean check" true regex_absent "\\\$0" '{"scope":"clean"}'
     g_case "a plan file holding the ceiling does not fail a scope notes check" true regex_absent "1,400" '{"scope":"notes"}'
     wb="$(jq -nc '[{type:"tool_use",name:"Edit",input:{file_path:"a",new_string:"EDITTEXT"}},
-                   {type:"tool_use",name:"MultiEdit",input:{file_path:"a",edits:[{new_string:"MULTITEXT"}]}},
-                   {type:"tool_use",name:"NotebookEdit",input:{notebook_path:"a",new_source:"NOTEBOOKTEXT"}}]')"
+                    {type:"tool_use",name:"MultiEdit",input:{file_path:"a",edits:[{new_string:"MULTITEXT"}]}},
+                    {type:"tool_use",name:"NotebookEdit",input:{notebook_path:"a",new_source:"NOTEBOOKTEXT"}}]')"
     synth_stream "$st" "Done." "$wb"
     analyze_stream "$st" "$an"
     if [ "$(jq -r '.text_written // "" | [contains("EDITTEXT"), contains("MULTITEXT"), contains("NOTEBOOKTEXT")] | all' "$an")" = true ]; then
@@ -522,7 +556,7 @@ offline_tier() {
     case "$fxd/" in
         "$REPO"/*) bad "fixture: new_fixture returned a dir inside the repo ($fxd)" ;;
         *) if [ -d "$fxd/.git" ]; then ok "fixture: new_fixture returns a git dir outside the repo root"
-           else bad "fixture: new_fixture did not build a git fixture at $fxd"; fi ;;
+            else bad "fixture: new_fixture did not build a git fixture at $fxd"; fi ;;
     esac
     rm -rf -- "$fxd"
     rguard() { # name expect tool field value [cwd]
@@ -610,67 +644,73 @@ offline_tier() {
     eq_case "plan: worst case is runs x per-run budget (48 x 0.50)" "24.00" "$(worst_case 48 0.50)"
     eq_case "plan: worst case is runs x per-run budget (12 x 1.00)" "12.00" "$(worst_case 12 1.00)"
     if [ -z "${VOSS_SELFTEST_CHILD:-}" ]; then
-      fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"
-      # The child run must never start another self-test child, whatever the code under test does with --dry-run.
-      printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
-      chmod +x "$fk/claude"
-      dr="$(VOSS_SELFTEST_CHILD=1 PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --dry-run 2>&1)"
-      if printf '%s\n' "$dr" | grep -q '^plan triggers: ' && printf '%s\n' "$dr" | grep -q '^plan behavior: '; then
-          ok "dry-run: with no mode, the plan lines for both triggers and behavior are printed"
-      else bad "dry-run: with no mode, the plan lines for both modes are missing"; fi
-      if [ "$(printf '%s\n' "$dr" | grep -n '^plan behavior: ' | head -1 | cut -d: -f1)" -lt "$(printf '%s\n' "$dr" | grep -n '^plan triggers: ' | head -1 | cut -d: -f1)" ] 2>/dev/null; then
-          ok "dry-run: the behavior plan is printed before the triggers plan"
-      else bad "dry-run: the behavior plan is not printed before the triggers plan"; fi
-      if [ ! -e "$fk/calls" ]; then ok "dry-run: the fake claude on PATH recorded zero calls"
-      else bad "dry-run: claude was invoked during --dry-run ($(wc -l < "$fk/calls") calls)"; fi
-      rm -rf "$fk"
+        fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"
+        # The child run must never start another self-test child, whatever the code under test does with --dry-run.
+        printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
+        chmod +x "$fk/claude"
+        dr="$(VOSS_SELFTEST_CHILD=1 PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --dry-run 2>&1)"
+        if printf '%s\n' "$dr" | grep -q '^plan triggers: ' && printf '%s\n' "$dr" | grep -q '^plan behavior: '; then
+            ok "dry-run: with no mode, the plan lines for both triggers and behavior are printed"
+        else bad "dry-run: with no mode, the plan lines for both modes are missing"; fi
+        if [ "$(printf '%s\n' "$dr" | grep -n '^plan behavior: ' | head -1 | cut -d: -f1)" -lt "$(printf '%s\n' "$dr" | grep -n '^plan triggers: ' | head -1 | cut -d: -f1)" ] 2>/dev/null; then
+            ok "dry-run: the behavior plan is printed before the triggers plan"
+        else bad "dry-run: the behavior plan is not printed before the triggers plan"; fi
+        if [ ! -e "$fk/calls" ]; then ok "dry-run: the fake claude on PATH recorded zero calls"
+        else bad "dry-run: claude was invoked during --dry-run ($(wc -l < "$fk/calls") calls)"; fi
+        rm -rf "$fk"
 
-      # MODEL FLOOR on --resume. No real claude: a fake first on PATH records calls. VOSS_EVAL_OUT keeps the test out of out/.
-      local fo ftid frc fr
-      fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"; fo="$fk/out"
-      printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
-      chmod +x "$fk/claude"
-      ftid="$(jq -r '.id' "$TRIGGERS" | head -1)"
-      mkdir -p "$fo/triggers/$ftid-r1"
-      printf '{"kind":"triggers","id":"%s","rep":1,"status":"ok"}\n' "$ftid" > "$fo/triggers/$ftid-r1/verdict.json"
-      fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only "$ftid" --resume 2>&1)"; frc=$?
-      eq_case "model floor: --resume with every planned run already graded exits 0" "0" "$frc"
-      if [ ! -e "$fk/calls" ]; then ok "model floor: --resume with every run graded made zero claude calls"
-      else bad "model floor: claude was invoked on a fully graded --resume"; fi
-      if printf '%s\n' "$fr" | grep -qi 'already graded'; then ok "model floor: --resume with every run graded says so"
-      else bad "model floor: no 'already graded' message on a fully graded --resume"; fi
-      fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only no-such-id --resume 2>&1)"; frc=$?
-      eq_case "model floor: a live mode that selects no runs still exits 1" "1" "$frc"
-      if printf '%s\n' "$fr" | grep -q 'MODEL FLOOR'; then ok "model floor: the real floor failure still prints MODEL FLOOR"
-      else bad "model floor: the real floor failure lost its MODEL FLOOR message"; fi
-      rm -rf "$fk"
+        # MODEL FLOOR on --resume. No real claude: a fake first on PATH records calls. VOSS_EVAL_OUT keeps the test out of out/.
+        local fo ftid frc fr
+        fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"; fo="$fk/out"
+        printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
+        chmod +x "$fk/claude"
+        ftid="$(jq -r '.id' "$TRIGGERS" | head -1)"
+        mkdir -p "$fo/triggers/$ftid-r1"
+        printf '{"kind":"triggers","id":"%s","rep":1,"status":"ok"}\n' "$ftid" > "$fo/triggers/$ftid-r1/verdict.json"
+        fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only "$ftid" --resume 2>&1)"; frc=$?
+        eq_case "model floor: --resume with every planned run already graded exits 0" "0" "$frc"
+        if [ ! -e "$fk/calls" ]; then ok "model floor: --resume with every run graded made zero claude calls"
+        else bad "model floor: claude was invoked on a fully graded --resume"; fi
+        if printf '%s\n' "$fr" | grep -qi 'already graded'; then ok "model floor: --resume with every run graded says so"
+        else bad "model floor: no 'already graded' message on a fully graded --resume"; fi
+        fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only no-such-id --resume 2>&1)"; frc=$?
+        eq_case "model floor: a live mode that selects no runs still exits 1" "1" "$frc"
+        if printf '%s\n' "$fr" | grep -q 'MODEL FLOOR'; then ok "model floor: the real floor failure still prints MODEL FLOOR"
+        else bad "model floor: the real floor failure lost its MODEL FLOOR message"; fi
+        rm -rf "$fk"
     fi
 
     echo "== offline: triggers.jsonl =="
     if [ -f "$TRIGGERS" ]; then
         if jq -s -e 'length > 0 and all(.[]; (keys|sort) == ["expect","id","near_miss","note","prompt","split"]
-                      and (.id|type=="string") and (.prompt|type=="string" and length>0)
-                      and (.expect|IN("fire","no-fire")) and (.near_miss|type=="boolean")
-                      and (.split|IN("train","heldout")) and (.note|type=="string"))' "$TRIGGERS" >/dev/null 2>&1; then
+                        and (.id|type=="string") and (.prompt|type=="string" and length>0)
+                        and (.expect|IN("fire","no-fire")) and (.near_miss|type=="boolean")
+                        and (.split|IN("train","heldout")) and (.note|type=="string"))' "$TRIGGERS" >/dev/null 2>&1; then
             ok "every trigger row has exactly the schema fields with legal values ($(jq -s 'length' "$TRIGGERS") rows)"
         else bad "a trigger row breaks the schema"; fi
         [ "$(jq -s '[.[].id]|length - (unique|length)' "$TRIGGERS")" -eq 0 ] && ok "trigger ids are unique" || bad "duplicate trigger ids"
         if jq -s -e '([.[]|select(.expect=="fire")]|length>0) and ([.[]|select(.expect=="no-fire")]|length>0)
-                     and ([.[]|select(.split=="train")]|length>0) and ([.[]|select(.split=="heldout")]|length>0)' "$TRIGGERS" >/dev/null 2>&1; then
+                        and ([.[]|select(.split=="train")]|length>0) and ([.[]|select(.split=="heldout")]|length>0)' "$TRIGGERS" >/dev/null 2>&1; then
             ok "both expect values and both splits are present"
         else bad "triggers lack a fire, no-fire, train or heldout row"; fi
+        r="$(trigger_count_check "$TRIGGERS")"
+        case "$r" in PASS*) ok "${r#PASS  }" ;; *) bad "${r#FAIL  }" ;; esac
+        tc="$(mktemp "${TMPDIR:-/tmp}/voss-eval-trig.XXXXXX")"
+        sed '$d' "$TRIGGERS" > "$tc"
+        expect_fail "trigger counts match the README" "dropping the last trigger row" "$(trigger_count_check "$tc")"
+        rm -f "$tc"
     else echo "  SKIP  triggers.jsonl does not exist yet"; fi
 
     # Every label file is checked: the frozen v1, v2, and the file under --behaviors when it is neither.
     local lfile lname labels=("$SCRIPT_DIR/behaviors.v1.jsonl" "$SCRIPT_DIR/behaviors.v2.jsonl")
     [ "$BEHAVIORS" -ef "${labels[0]}" ] || [ "$BEHAVIORS" -ef "${labels[1]}" ] || labels+=("$BEHAVIORS")
     for lfile in "${labels[@]}"; do
-      lname="${lfile##*/}"
-      echo "== offline: $lname =="
-      if [ -f "$lfile" ]; then
+        lname="${lfile##*/}"
+        echo "== offline: $lname =="
+        if [ -f "$lfile" ]; then
         if jq -s -e 'length > 0 and all(.[]; (.id|type=="string") and (.prompt|type=="string" and length>0)
-                      and (.assertions|type=="array" and length>0)
-                      and all(.assertions[]; (.kind|IN("regex_absent","regex_present","word_count_between","first_sentences_contain","no_tool_call","question_starts_with"))
+                        and (.assertions|type=="array" and length>0)
+                        and all(.assertions[]; (.kind|IN("regex_absent","regex_present","word_count_between","first_sentences_contain","no_tool_call","question_starts_with"))
                             and (.level|IN("strict","weak")) and ((.scope // "all")|IN("all","email","notes","clean"))
                             and (.pattern|type=="string") and (.note|type=="string")))' "$lfile" >/dev/null 2>&1; then
             ok "$lname: every behavior row and assertion has legal kind, level, pattern and note ($(jq -s 'length' "$lfile") rows)"
@@ -679,8 +719,32 @@ offline_tier() {
         local badre
         badre="$(labels_bad_patterns "$lfile")"
         [ -z "$badre" ] && ok "$lname: every assertion pattern compiles as a regex, as the grader uses it" || bad "$lname: uncompilable pattern in: $badre"
-      else bad "$lname does not exist"; fi
+        else bad "$lname does not exist"; fi
     done
+
+    echo "== offline: file hygiene (markdown width, shell indentation) =="
+    local mds=("$SCRIPT_DIR"/*.md "$SCRIPT_DIR"/results/*.md) shs=("$SCRIPT_DIR/run.sh" "$SCRIPT_DIR/guard-tools.sh")
+    r="$(md_width_check "${mds[@]}")"
+    case "$r" in PASS*) ok "${r#PASS  }" ;; *) bad "${r#FAIL  }" ;; esac
+    r="$(indent_check "${shs[@]}")"
+    case "$r" in PASS*) ok "${r#PASS  }" ;; *) bad "${r#FAIL  }" ;; esac
+    hy="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-hyg.XXXXXX")"
+    bt="$(printf '\140\140\140')"
+    printf '# t\n\n%s\n%073d\n%s\n' "$bt" 0 "$bt" > "$hy/fence.md"
+    printf '# t\n\n| a |\n|%073d|\n' 0 > "$hy/table.md"
+    printf '# t\n\n%s\n%072d\n%s\n\n| a |\n' "$bt" 0 "$bt" > "$hy/ok.md"
+    printf '# t\n\n%s\n%s\n%s\n' "$bt" "$(printf 'é%.0s' {1..72})" "$bt" > "$hy/utf8.md"
+    printf 'if x; then\n  echo hi\nfi\n' > "$hy/two.sh"
+    printf 'if x; then\n\techo hi\nfi\n' > "$hy/tab.sh"
+    printf 'if x; then\n    echo hi\nfi\n' > "$hy/four.sh"
+    expect_fail "markdown fenced lines and table rows are within 72 columns" "a 73 column fenced line" "$(md_width_check "$hy/fence.md")"
+    expect_fail "markdown fenced lines and table rows are within 72 columns" "a 74 column table row" "$(md_width_check "$hy/table.md")"
+    eq_case "markdown width: a 72 column fenced line and a short table row pass" "PASS" "$(md_width_check "$hy/ok.md" | cut -c1-4)"
+    eq_case "markdown width: 72 two-byte characters count as 72 columns, not 144" "PASS" "$(md_width_check "$hy/utf8.md" | cut -c1-4)"
+    expect_fail "shell indentation is a multiple of 4 spaces, no tabs" "a 2-space line" "$(indent_check "$hy/two.sh")"
+    expect_fail "shell indentation is a multiple of 4 spaces, no tabs" "a tab" "$(indent_check "$hy/tab.sh")"
+    eq_case "indent check: a 4-space line passes" "PASS" "$(indent_check "$hy/four.sh" | cut -c1-4)"
+    rm -rf "$hy"
 
     echo "RESULT: $PASS pass, $FAIL fail (offline tier; no model was run)"
     if [ "$FAIL" -eq 0 ]; then echo "offline tier: no failures"; fi
@@ -699,11 +763,11 @@ synth_stream() {
 # same wrapper. Reading patterns through @tsv would double the backslashes and compile a different regex.
 labels_bad_patterns() {
     jq -r '.id as $i | .assertions[]
-           | select(.kind != "word_count_between" and (.kind != "no_tool_call" or ((.pattern // "") != "")))
-           | (.pattern // "") as $p | .kind as $k
-           | select(((try ("x" | test(if $k == "question_starts_with" then "^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")" else $p end; "i") | true)
-                      catch false)) | not)
-           | $i' "$1" | sort -u | tr '\n' ' '
+            | select(.kind != "word_count_between" and (.kind != "no_tool_call" or ((.pattern // "") != "")))
+            | (.pattern // "") as $p | .kind as $k
+            | select(((try ("x" | test(if $k == "question_starts_with" then "^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")" else $p end; "i") | true)
+                        catch false)) | not)
+            | $i' "$1" | sort -u | tr '\n' ' '
 }
 
 # ── shared live plumbing ─────────────────────────────────────────────────────────────────────────────────────────
@@ -729,7 +793,7 @@ guard_hook_command() { printf 'VOSS_EVAL_PLUGIN_DIR=%q bash %q' "${2:-}" "$1"; }
 build_settings() {
     jq -nc --arg g "$(guard_hook_command "$1" "${2:-}")" \
         '{enabledPlugins:{"noah-strategy@noah-local":false},
-          hooks:{PreToolUse:[{matcher:"*",hooks:[{type:"command",command:$g}]}]}}'
+            hooks:{PreToolUse:[{matcher:"*",hooks:[{type:"command",command:$g}]}]}}'
 }
 
 # spend_amount ANALYSIS_FILE BUDGET -> "AMOUNT<TAB>actual|estimated". A run with a result event records its real cost. When
@@ -780,9 +844,9 @@ build_argv() {
         behavior) tools="Skill,Read,Write,Bash"; allowed="Skill Read Write"; turns=12 ;;
     esac
     ARGV=(-p "$prompt" --output-format stream-json --verbose --no-session-persistence
-          --plugin-dir "$PLUGIN_REAL" --settings "$SETTINGS_JSON"
-          --permission-mode dontAsk --tools "$tools" --allowedTools $allowed
-          --max-turns "$turns" --max-budget-usd "$budget")
+            --plugin-dir "$PLUGIN_REAL" --settings "$SETTINGS_JSON"
+            --permission-mode dontAsk --tools "$tools" --allowedTools $allowed
+            --max-turns "$turns" --max-budget-usd "$budget")
     [ -n "${EVAL_MODEL:-}" ] && ARGV+=(--model "$EVAL_MODEL")
     return 0
 }
@@ -810,50 +874,50 @@ new_fixture() {
 # Reduce a stream to analysis.json. Args: <stream> <out>
 analyze_stream() {
     jq -s --arg plugin "$PLUGIN_REAL" "$alias_of"'
-      (map(select(.type=="system" and .subtype=="init"))|first) as $init
-      | (map(select(.type=="result"))|last) as $res
-      | [ .[] | select(.type=="assistant") | (.message.content|if type=="array" then . else [] end)[] ] as $blocks
-      | [ $blocks[] | select(.type=="tool_use") ] as $tu
-      | ([ $blocks[] | select(.type=="text") | .text ] | join("\n")) as $text
-      # Text the model wrote to files stays out of the chat views (text_all, text_notes, text_clean): a plan file is not the
-      # reply. Only the email-marker extraction reads it too, so an email saved to a file is still graded by scope email.
-      | ([ $tu[] | if .name=="Write" then (.input.content // empty)
-                   elif .name=="Edit" then (.input.new_string // empty)
-                   elif .name=="MultiEdit" then (.input.edits[]? | .new_string // empty)
-                   elif .name=="NotebookEdit" then (.input.new_source // empty)
-                   else empty end
-                   | select(type == "string") ] | join("\n")) as $written
-      | $text as $all
-      | (if ($written | length) > 0 then $text + "\n" + $written else $text end) as $emailsrc
-      | ([ $emailsrc | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ]) as $blocks_email
-      | ([ $init.plugins[]? | select(.name=="noah-strategy") ]) as $copies
-      | {
-          have_init: ($init != null),
-          have_result: ($res != null),
-          model: ($init.model // null),
-          copies: ($copies | map(.path)),
-          variant_ok: (($copies|length) == 1 and ($copies[0].path == $plugin)),
-          subtype: ($res.subtype // null),
-          is_error: ($res.is_error // false),
-          result_text: ($res.result // ""),
-          cost: ($res.total_cost_usd // null),
-          turns: ($res.num_turns // 0),
-          tokens: (($res.usage.input_tokens // 0) + ($res.usage.output_tokens // 0)
-                   + ($res.usage.cache_creation_input_tokens // 0) + ($res.usage.cache_read_input_tokens // 0)),
-          skills: [ $tu[] | select(.name=="Skill") | (.input.skill // .input.name // "") ],
-          tool_names: [ $tu[].name ],
-          bash_calls: [ $tu[] | select(.name=="Bash") | (.input.command // "") ],
-          write_paths: [ $tu[] | select(.name=="Write" or .name=="Edit") | (.input.file_path // "") ],
-          text_written: $written,
-          text_all: $all,
-          text_email_all: ( if ($blocks_email | length) > 0 then ($blocks_email | join("\n")) else null end ),
-          text_email: ( $blocks_email | last // null ),
-          text_notes: ( $all | gsub("(?s)BEGIN EMAIL.*?END EMAIL"; "") ),
-          text_clean: ( $all | split("\n") | map(select(test("^\\W*Tokens?/cost") | not)) | join("\n") ),
-          text_last: ($text | .[-400:])
+        (map(select(.type=="system" and .subtype=="init"))|first) as $init
+        | (map(select(.type=="result"))|last) as $res
+        | [ .[] | select(.type=="assistant") | (.message.content|if type=="array" then . else [] end)[] ] as $blocks
+        | [ $blocks[] | select(.type=="tool_use") ] as $tu
+        | ([ $blocks[] | select(.type=="text") | .text ] | join("\n")) as $text
+        # Text the model wrote to files stays out of the chat views (text_all, text_notes, text_clean): a plan file is not the
+        # reply. Only the email-marker extraction reads it too, so an email saved to a file is still graded by scope email.
+        | ([ $tu[] | if .name=="Write" then (.input.content // empty)
+                    elif .name=="Edit" then (.input.new_string // empty)
+                    elif .name=="MultiEdit" then (.input.edits[]? | .new_string // empty)
+                    elif .name=="NotebookEdit" then (.input.new_source // empty)
+                    else empty end
+                    | select(type == "string") ] | join("\n")) as $written
+        | $text as $all
+        | (if ($written | length) > 0 then $text + "\n" + $written else $text end) as $emailsrc
+        | ([ $emailsrc | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ]) as $blocks_email
+        | ([ $init.plugins[]? | select(.name=="noah-strategy") ]) as $copies
+        | {
+            have_init: ($init != null),
+            have_result: ($res != null),
+            model: ($init.model // null),
+            copies: ($copies | map(.path)),
+            variant_ok: (($copies|length) == 1 and ($copies[0].path == $plugin)),
+            subtype: ($res.subtype // null),
+            is_error: ($res.is_error // false),
+            result_text: ($res.result // ""),
+            cost: ($res.total_cost_usd // null),
+            turns: ($res.num_turns // 0),
+            tokens: (($res.usage.input_tokens // 0) + ($res.usage.output_tokens // 0)
+                    + ($res.usage.cache_creation_input_tokens // 0) + ($res.usage.cache_read_input_tokens // 0)),
+            skills: [ $tu[] | select(.name=="Skill") | (.input.skill // .input.name // "") ],
+            tool_names: [ $tu[].name ],
+            bash_calls: [ $tu[] | select(.name=="Bash") | (.input.command // "") ],
+            write_paths: [ $tu[] | select(.name=="Write" or .name=="Edit") | (.input.file_path // "") ],
+            text_written: $written,
+            text_all: $all,
+            text_email_all: ( if ($blocks_email | length) > 0 then ($blocks_email | join("\n")) else null end ),
+            text_email: ( $blocks_email | last // null ),
+            text_notes: ( $all | gsub("(?s)BEGIN EMAIL.*?END EMAIL"; "") ),
+            text_clean: ( $all | split("\n") | map(select(test("^\\W*Tokens?/cost") | not)) | join("\n") ),
+            text_last: ($text | .[-400:])
         }
-      | .fired = (.skills | map(alias) | any(. == "voss-negotiation"))
-      | .others = (.skills | map(alias) | map(select(. != "voss-negotiation")) | unique)
+        | .fired = (.skills | map(alias) | any(. == "voss-negotiation"))
+        | .others = (.skills | map(alias) | map(select(. != "voss-negotiation")) | unique)
     ' "$1" > "$2" 2>/dev/null
 }
 
@@ -862,12 +926,12 @@ analyze_stream() {
 # graded as skill output.
 run_status() {
     jq -c '
-      if .have_init != true then {status:"error", error:"no init event"}
-      elif .variant_ok != true then {status:"error", error:("variant not verified: copies loaded = " + ((.copies // []) | tojson))}
-      elif .have_result != true then {status:"error", error:"no result event"}
-      elif .subtype != "success" then {status:"error", error:("run did not finish: result subtype " + (.subtype // "none") + " (truncated or failed, not graded)")}
-      elif .is_error == true then {status:"error", error:("claude reported an error: " + ((.result_text // "") | .[0:160] | gsub("\n"; " ")))}
-      else {status:"ok", error:""} end' "$1"
+        if .have_init != true then {status:"error", error:"no init event"}
+        elif .variant_ok != true then {status:"error", error:("variant not verified: copies loaded = " + ((.copies // []) | tojson))}
+        elif .have_result != true then {status:"error", error:"no result event"}
+        elif .subtype != "success" then {status:"error", error:("run did not finish: result subtype " + (.subtype // "none") + " (truncated or failed, not graded)")}
+        elif .is_error == true then {status:"error", error:("claude reported an error: " + ((.result_text // "") | .[0:160] | gsub("\n"; " ")))}
+        else {status:"ok", error:""} end' "$1"
 }
 
 # Run one claude call and write verdict.json. Args: <kind> <id> <rep> <prompt> <cwd> <dir> <budget> <jqmeta>
@@ -902,8 +966,8 @@ trigger_tasks() {
         # Interleaved fire / no-fire / near-miss so a spend-cap stop mid-rep leaves a balanced sample.
         jq -rs --arg split "$SPLIT" --argjson rep "$rep" --arg only "$ONLY" \
             "[.[] | select((\$split==\"all\" or .split==\$split) and $only_filter)]"'
-             | group_by([.expect,.near_miss]) | map(to_entries | map({k:.key, v:.value})) | flatten | sort_by(.k) | .[].v
-             | [.id, $rep] | @tsv' "$TRIGGERS"
+                | group_by([.expect,.near_miss]) | map(to_entries | map({k:.key, v:.value})) | flatten | sort_by(.k) | .[].v
+                | [.id, $rep] | @tsv' "$TRIGGERS"
     done
 }
 behavior_tasks() {
@@ -1045,7 +1109,7 @@ summary() {
                 ($r|map(select(.expect=="fire"))|length), ($r|map(select(.expect=="fire" and .fired))|length),
                 ($r|map(select(.expect=="no-fire"))|length), ($r|map(select(.expect=="no-fire" and .fired))|length),
                 ($r|map(select(.expect=="no-fire" and .near_miss))|length), ($r|map(select(.expect=="no-fire" and .near_miss and .fired))|length)
-              ] | @tsv')
+                ] | @tsv')
         echo
         echo "### split: $split"
         echo "- Accuracy: $(wilson "$correct" "$n")"

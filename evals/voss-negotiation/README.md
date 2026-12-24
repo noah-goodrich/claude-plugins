@@ -10,7 +10,7 @@ Evals for the `noah-strategy:voss-negotiation` skill. Layout mirrors `evals/rese
 
 All commands run from the repo root.
 
-- `bash evals/voss-negotiation/run.sh --skip-model` runs the offline checks only (file shape, JSON validity, label counts, regex compile). No model calls, no spend.
+- `bash evals/voss-negotiation/run.sh --skip-model` runs the offline checks only (file shape, JSON validity, the trigger counts of 14 fire, 10 no-fire and 8 heldout, regex compile, markdown width of fenced lines and table rows at 72 columns, shell indentation in multiples of 4). No model calls, no spend.
 - `bash evals/voss-negotiation/run.sh --triggers` runs the trigger tier.
 - `bash evals/voss-negotiation/run.sh --behavior` runs the behavior tier.
 - `bash evals/voss-negotiation/run.sh --dry-run` prints the planned runs, the worst-case spend against the cap, and every `claude` command for both live modes, and calls nothing. It never runs the offline tier.
