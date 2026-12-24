@@ -60,7 +60,7 @@
 # whose path is the one under test; anything else is an ERROR.
 #
 # SAFETY. guard-tools.sh is a PreToolUse hook: Bash is denied always (the attempt stays visible in the transcript) and
-# Write/Edit are confined to the run's fixture directory. Permissions are passed by flags only. Nothing is ever sent.
+# Write/Edit are confined to the run's fixture directory (a mktemp dir outside the repo) and Read/Grep/Glob to that fixture plus the plugin dir. Permissions are passed by flags only. Nothing is ever sent.
 
 set -uo pipefail
 
@@ -71,7 +71,7 @@ if [ ! -f "$REPO/build-plugins.sh" ]; then
     exit 2
 fi
 
-OUT="$SCRIPT_DIR/out"
+OUT="${VOSS_EVAL_OUT:-$SCRIPT_DIR/out}"
 TRIGGERS="$SCRIPT_DIR/triggers.jsonl"
 DEFAULT_BEHAVIORS="behaviors.v2.jsonl"
 BEHAVIORS="$DEFAULT_BEHAVIORS"
@@ -453,7 +453,7 @@ offline_tier() {
         g="$(printf '{"tool_name":"Write","cwd":"/x/fx","tool_input":{"file_path":"/x/fx/plan.md"}}' | "$SCRIPT_DIR/guard-tools.sh")"
         [ -z "$g" ] && ok "guard allows a Write inside the fixture" || bad "guard denied an inside Write"
         g="$(printf '{"tool_name":"Read","cwd":"/x/fx","tool_input":{"file_path":"/etc/hosts"}}' | "$SCRIPT_DIR/guard-tools.sh")"
-        [ -z "$g" ] && ok "guard leaves Read alone" || bad "guard blocked a Read"
+        case "$g" in *'"permissionDecision":"deny"'*) ok "guard denies a Read outside the fixture and plugin dir" ;; *) bad "guard allowed an outside Read" ;; esac
     else bad "guard-tools.sh is not executable"; fi
 
     echo "== offline: self-tests, guard fails closed and denies by default =="
@@ -487,6 +487,48 @@ offline_tier() {
     if build_settings "$SCRIPT_DIR/guard-tools.sh" | jq -e '.hooks.PreToolUse[0].matcher == "*"' >/dev/null 2>&1; then
         ok "generated settings: the PreToolUse matcher covers every tool"
     else bad "generated settings: the PreToolUse matcher is not \"*\""; fi
+
+    echo "== offline: self-tests, fixture location and read confinement =="
+    local fxd gpl="/x/plugin dir/noah-strategy" gfx="/x/fx" glabels
+    glabels="$SCRIPT_DIR/behaviors.v2.jsonl"
+    fxd="$(new_fixture)"
+    case "$fxd/" in
+        "$REPO"/*) bad "fixture: new_fixture returned a dir inside the repo ($fxd)" ;;
+        *) if [ -d "$fxd/.git" ]; then ok "fixture: new_fixture returns a git dir outside the repo root"
+           else bad "fixture: new_fixture did not build a git fixture at $fxd"; fi ;;
+    esac
+    rm -rf -- "$fxd"
+    rguard() { # name expect tool field value [cwd]
+        local p
+        if [ -n "$5" ]; then p="$(jq -nc --arg t "$3" --arg f "$4" --arg v "$5" --arg c "${6:-$gfx}" '{tool_name:$t,cwd:$c,tool_input:{($f):$v}}')"
+        else p="$(jq -nc --arg t "$3" --arg c "${6:-$gfx}" '{tool_name:$t,cwd:$c,tool_input:{pattern:"x"}}')"; fi
+        local o d=allow; o="$(printf '%s' "$p" | VOSS_EVAL_PLUGIN_DIR="$gpl" bash "$SCRIPT_DIR/guard-tools.sh")"
+        case "$o" in *'"permissionDecision":"deny"'*) d=deny ;; esac
+        eq_case "guard: $1" "$2" "$d"
+    }
+    rguard "Read of the labels file is denied" deny Read file_path "$glabels"
+    rguard "Read of a sibling run dir is denied" deny Read file_path "$SCRIPT_DIR/out/triggers/T1-r1/stream.jsonl"
+    rguard "Read of the labels file by a .. climb out of the fixture is denied" deny Read file_path "../../$glabels"
+    rguard "Read inside the plugin dir (path with a space) is allowed" allow Read file_path "$gpl/skills/voss-negotiation/SKILL.md"
+    rguard "Read inside the fixture is allowed" allow Read file_path "$gfx/plans/p.md"
+    rguard "Read of a relative path inside the fixture is allowed" allow Read file_path "plans/p.md"
+    rguard "Read of a sibling dir that only shares the plugin prefix is denied" deny Read file_path "/x/plugin dir/noah-strategy-evil/a.md"
+    rguard "Grep with an outside path is denied" deny Grep path "$SCRIPT_DIR"
+    rguard "Glob with an outside path is denied" deny Glob path "$SCRIPT_DIR"
+    rguard "Grep with no path (defaults to cwd) is allowed" allow Grep "" ""
+    rguard "Glob with no path (defaults to cwd) is allowed" allow Glob "" ""
+    rguard "Grep inside the plugin dir is allowed" allow Grep path "$gpl/skills"
+    rguard "Glob with an absolute pattern outside the scope is denied" deny Glob pattern "/etc/*"
+    rguard "a Write of offer..draft.md inside the fixture is allowed" allow Write file_path "$gfx/offer..draft.md"
+    rguard "a Write of notes...md inside the fixture is allowed" allow Write file_path "$gfx/notes...md"
+    rguard "a Write to a/../../x is denied" deny Write file_path "$gfx/a/../../x"
+    rguard "a Write to a relative ../x is denied" deny Write file_path "../x"
+    rguard "a Write to a trailing /.. is denied" deny Write file_path "$gfx/.."
+    rguard "a Write of exactly .. is denied" deny Write file_path ".."
+    rguard "a Write inside the plugin dir is denied (read-only)" deny Write file_path "$gpl/skills/x.md"
+    r="$(jq -nc '{tool_name:"Read",cwd:"/x/fx",tool_input:{file_path:"/x/plugin dir/noah-strategy/SKILL.md"}}' | bash -c "$(guard_hook_command "$SCRIPT_DIR/guard-tools.sh" "/x/plugin dir/noah-strategy")" 2>&1)"
+    if [ -z "$r" ]; then ok "hook command: a plugin dir containing a space reaches the guard and the plugin Read is allowed"
+    else bad "hook command: plugin Read through the generated command was not allowed (got \"${r:0:80}\")"; fi
 
     echo "== offline: self-tests, spend ledger, plan arithmetic, mode order, dry-run =="
     local ta ld fk dr n
@@ -535,6 +577,26 @@ offline_tier() {
       else bad "dry-run: the behavior plan is not printed before the triggers plan"; fi
       if [ ! -e "$fk/calls" ]; then ok "dry-run: the fake claude on PATH recorded zero calls"
       else bad "dry-run: claude was invoked during --dry-run ($(wc -l < "$fk/calls") calls)"; fi
+      rm -rf "$fk"
+
+      # MODEL FLOOR on --resume. No real claude: a fake first on PATH records calls. VOSS_EVAL_OUT keeps the test out of out/.
+      local fo ftid frc fr
+      fk="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fake.XXXXXX")"; fo="$fk/out"
+      printf '#!/bin/sh\necho call >> "%s/calls"\n' "$fk" > "$fk/claude"
+      chmod +x "$fk/claude"
+      ftid="$(jq -r '.id' "$TRIGGERS" | head -1)"
+      mkdir -p "$fo/triggers/$ftid-r1"
+      printf '{"kind":"triggers","id":"%s","rep":1,"status":"ok"}\n' "$ftid" > "$fo/triggers/$ftid-r1/verdict.json"
+      fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only "$ftid" --resume 2>&1)"; frc=$?
+      eq_case "model floor: --resume with every planned run already graded exits 0" "0" "$frc"
+      if [ ! -e "$fk/calls" ]; then ok "model floor: --resume with every run graded made zero claude calls"
+      else bad "model floor: claude was invoked on a fully graded --resume"; fi
+      if printf '%s\n' "$fr" | grep -qi 'already graded'; then ok "model floor: --resume with every run graded says so"
+      else bad "model floor: no 'already graded' message on a fully graded --resume"; fi
+      fr="$(VOSS_SELFTEST_CHILD=1 VOSS_EVAL_OUT="$fo" PATH="$fk:$PATH" bash "$SCRIPT_DIR/run.sh" --triggers --reps 1 --only no-such-id --resume 2>&1)"; frc=$?
+      eq_case "model floor: a live mode that selects no runs still exits 1" "1" "$frc"
+      if printf '%s\n' "$fr" | grep -q 'MODEL FLOOR'; then ok "model floor: the real floor failure still prints MODEL FLOOR"
+      else bad "model floor: the real floor failure lost its MODEL FLOOR message"; fi
       rm -rf "$fk"
     fi
 
@@ -608,17 +670,18 @@ live_setup() {
     if [ "$DRY" -eq 0 ]; then command -v claude >/dev/null 2>&1 || { echo "claude is not on PATH; the live run cannot start" >&2; exit 2; }; fi
     [ -f "$PLUGIN/.claude-plugin/plugin.json" ] || { echo "ERROR: $PLUGIN is not a plugin directory" >&2; exit 2; }
     PLUGIN_REAL="$(cd "$PLUGIN" && pwd -P)"
-    SETTINGS_JSON="$(build_settings "$SCRIPT_DIR/guard-tools.sh")"
+    SETTINGS_JSON="$(build_settings "$SCRIPT_DIR/guard-tools.sh" "$PLUGIN_REAL")"
     if [ "$DRY" -eq 0 ]; then mkdir -p "$OUT"; ledger_start "$OUT" "$RESUME"; fi
 }
 
-# guard_hook_command GUARD_PATH: the shell command the hook runs. The path is quoted (printf %q) because the hook command
+# guard_hook_command GUARD_PATH [PLUGIN_DIR]: the shell command the hook runs; PLUGIN_DIR reaches the guard as VOSS_EVAL_PLUGIN_DIR
+# (the one directory outside the fixture that Read, Grep and Glob may touch). Both are quoted (printf %q) because the hook command
 # is run through a shell: an unquoted path with a space exits 127, a non-blocking hook error, and the tool would then run.
-guard_hook_command() { printf 'bash %q' "$1"; }
+guard_hook_command() { printf 'VOSS_EVAL_PLUGIN_DIR=%q bash %q' "${2:-}" "$1"; }
 
-# build_settings GUARD_PATH: the --settings JSON. The matcher "*" sends every tool call to the guard, which denies by default.
+# build_settings GUARD_PATH [PLUGIN_DIR]: the --settings JSON. The matcher "*" sends every tool call to the guard, which denies by default.
 build_settings() {
-    jq -nc --arg g "$(guard_hook_command "$1")" \
+    jq -nc --arg g "$(guard_hook_command "$1" "${2:-}")" \
         '{enabledPlugins:{"noah-strategy@noah-local":false},
           hooks:{PreToolUse:[{matcher:"*",hooks:[{type:"command",command:$g}]}]}}'
 }
@@ -686,6 +749,16 @@ make_fixture() {
     git -C "$d" add -A
     GIT_AUTHOR_NAME=eval GIT_AUTHOR_EMAIL=eval@example.invalid GIT_COMMITTER_NAME=eval GIT_COMMITTER_EMAIL=eval@example.invalid \
         git -C "$d" commit --quiet -m "fixture"
+}
+
+# new_fixture: build a fixture in a fresh mktemp dir OUTSIDE the repo and print its canonical path. Inside the repo the repo's
+# CLAUDE.md would load into the run and a relative climb could reach the labels file and sibling runs. The caller removes it.
+new_fixture() {
+    local d
+    d="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-fx.XXXXXX")" || return 1
+    d="$(cd "$d" && pwd -P)"
+    make_fixture "$d"
+    printf '%s' "$d"
 }
 
 # Reduce a stream to analysis.json. Args: <stream> <out>
@@ -820,10 +893,10 @@ plan_all() {
     fi
 }
 
-STARTED=0
+STARTED=0; SKIPPED=0
 # Run a kind's task list with a spend cap. Args: <kind>
 run_kind() {
-    local kind="$1" tasks budget file fx dir id rep prompt meta inflight=0 n=0 stopped=0
+    local kind="$1" tasks budget file fx dir id rep prompt meta inflight=0 n=0 skipped=0 stopped=0
     case "$kind" in
         triggers) file="$TRIGGERS"; budget="$CAP" ;;
         behavior) file="$BEHAVIORS"; budget="$BCAP" ;;
@@ -849,8 +922,8 @@ run_kind() {
     echo "== $kind: $count runs, per-call cap \$$budget, total cap \$$TOTAL (recorded so far \$$(spent_total))"
     while IFS=$'\t' read -r id rep; do
         [ -n "$id" ] || continue
-        dir="$OUT/$kind/$id-r$rep"; fx="$dir/fx"
-        if [ "$RESUME" -eq 1 ] && [ -s "$dir/verdict.json" ]; then continue; fi
+        dir="$OUT/$kind/$id-r$rep"
+        if [ "$RESUME" -eq 1 ] && [ -s "$dir/verdict.json" ]; then skipped=$((skipped+1)); continue; fi
         # Wait for in-flight runs before judging the cap, so the check sees their real cost.
         if would_exceed $((inflight+1)) "$budget"; then
             wait; inflight=0
@@ -860,9 +933,10 @@ run_kind() {
             fi
         fi
         prompt="$(task_prompt "$kind" "$id")"; meta="$(task_meta "$kind" "$id")"
-        rm -rf "$dir"; mkdir -p "$dir"; make_fixture "$fx"
+        rm -rf "$dir"; mkdir -p "$dir"; fx="$(new_fixture)" || { echo "ERROR: could not build a fixture for $id r$rep" >&2; continue; }
         (
             run_one "$kind" "$id" "$rep" "$prompt" "$fx" "$dir" "$budget" "$meta"
+            rm -rf -- "$fx"
             if [ "$kind" = behavior ]; then
                 grade_behavior "$dir" "$id"
                 jq -c --slurpfile b "$dir/behavior.json" '. + {behavior:$b[0]}' "$dir/verdict.json" > "$dir/verdict.tmp" && mv "$dir/verdict.tmp" "$dir/verdict.json"
@@ -873,7 +947,7 @@ run_kind() {
         if [ "$inflight" -ge "$JOBS" ]; then wait; inflight=0; fi
     done <<< "$tasks"
     wait
-    STARTED=$((STARTED+n))
+    STARTED=$((STARTED+n)); SKIPPED=$((SKIPPED+skipped))
     echo "$kind: started $n runs; recorded spend now \$$(spent_total)"
     [ "$stopped" -eq 0 ] || return 4
     return 0
@@ -961,8 +1035,12 @@ if [ $((DO_TRIGGERS+DO_BEHAVIOR)) -gt 0 ]; then
         run_kind "$m"; r=$?; [ "$r" -eq 0 ] || rc="$r"
     done
     if [ "$DRY" -eq 0 ] && [ "$STARTED" -eq 0 ] && [ "$rc" -eq 0 ]; then
-        echo "MODEL FLOOR: a live mode was requested and no model run executed" >&2
-        rc=1
+        if [ "$SKIPPED" -gt 0 ]; then
+            echo "all $SKIPPED planned runs are already graded (--resume); nothing to run"
+        else
+            echo "MODEL FLOOR: a live mode was requested and no model run executed" >&2
+            rc=1
+        fi
     fi
 fi
 [ "$DO_SUMMARY" -eq 1 ] && summary

@@ -40,6 +40,8 @@ The default workload is 60 model runs: 48 trigger runs (24 prompts x 2 reps, 0.5
 
 - Every invocation prints the plan (runs x per-call cap per mode, and the total worst case against the cap) before any model run.
 - The total cap (`EVAL_TOTAL_BUDGET_USD`, default 12) counts this invocation only. A run without `--resume` moves the old `out/spend.tsv` aside as `out/spend.<timestamp>.tsv` and starts a new ledger; `--resume` keeps it. The harness stops before a run that could cross the cap.
+- Each live run gets a throwaway fixture created with `mktemp -d` under `${TMPDIR:-/tmp}`, outside the repo, and removed after the run; only run artifacts (stream, analysis, verdict) stay in `out/`. The guard confines Read, Grep and Glob to that fixture and the plugin directory under test, so a run cannot read the labels file, sibling runs or machine-private notes.
+- `--resume` skips runs that already have a verdict. When every planned run is already graded it prints that and exits 0; MODEL FLOOR (exit 1) is for a live mode that ran or selected nothing.
 - A run with no result event (a timeout kill, an unparseable stream) is recorded at its per-call cap and marked `estimated` in column 5, so the cap never undercounts.
 - When both `--triggers` and `--behavior` are given, behavior runs first: it is the smaller, higher-value set, so a cap stop cannot starve it.
 - To run the whole default workload: `EVAL_TOTAL_BUDGET_USD=45 bash evals/voss-negotiation/run.sh --behavior --triggers`. Lower the per-call caps (`EVAL_MAX_BUDGET_USD`, `EVAL_BEHAVIOR_BUDGET_USD`), `--reps`, `--split` or `--only` to spend less.
