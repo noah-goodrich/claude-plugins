@@ -3,7 +3,7 @@
 Evals for the `noah-strategy:voss-negotiation` skill. Layout mirrors `evals/research-tools`.
 
 - `triggers.jsonl`: 24 prompts (14 fire, 10 no-fire; 8 heldout). Fields: id, prompt, expect (`fire` or `no-fire`), near_miss, split (`train` or `heldout`), note. For no-fire cases the note names the competing skill that could wrongly fire.
-- `behaviors.jsonl`: 6 fixture cases (B1 to B6). Each has an id, a self-contained prompt with fictional facts only, and an assertions array. Each assertion has kind, pattern, level (`strict` or `weak`) and note.
+- `behaviors.v2.jsonl` (default) and `behaviors.v1.jsonl` (frozen, pre-registered): 6 fixture cases each (B1 to B6). Each has an id, a self-contained prompt with fictional facts only, and an assertions array. Each assertion has kind, pattern, level (`strict` or `weak`) and note.
 - `run.sh`: the harness (written separately).
 
 ## Run
@@ -29,7 +29,9 @@ All commands run from the repo root.
 - `first_sentences_contain`: pattern is searched in the first two sentences of the email body.
 - `question_starts_with`: passes if at least one question sentence matches the pattern at its start.
 - `no_tool_call`: pattern is matched case-insensitively against tool names; any match fails.
-- Pattern syntax is Python `re`; a `—` in a pattern is the em dash character.
+- Pattern syntax is jq's regex (Oniguruma), not Python `re`. Write an em dash as `\x{2014}` (JSON `"\\x{2014}"`); `—` is not understood and matches nothing. Patterns are matched case-insensitively.
+- Assertions grade the chat text plus anything the model wrote with Write, Edit, MultiEdit or NotebookEdit. With `scope: email`, `regex_absent` scans every BEGIN EMAIL/END EMAIL block (each is something that might be sent); the other kinds read the final block. `scope: notes` is the text with every block removed.
+- A run cut short (result subtype other than `success`, such as `error_max_turns` or `error_max_budget_usd`) is an ERROR and is not graded.
 - A case passes strict when every strict assertion passes. A failed weak assertion is reported as PASS-weak, as in the research-tools baseline, and should be read first when deciding whether a result is real. Weak marks a check that is a proxy (for example a dated ask is detected by a date pattern that the story also satisfies).
 
 ## Spend caps
@@ -38,14 +40,14 @@ Default total cap is 12 USD across all tiers, as in the research-tools suite. Th
 
 ## Label provenance
 
-The labels in `triggers.jsonl` and `behaviors.jsonl` (expect, near_miss, split, assertions, levels) were written before any model run. If either file changes after a model run, record the new hash and say why in the results file. Hashes at time of writing (`shasum -a 256`):
+The labels in `triggers.jsonl` and `behaviors.v1.jsonl` / `behaviors.v2.jsonl` (expect, near_miss, split, assertions, levels) were written before any model run. If either file changes after a model run, record the new hash and say why in the results file. Hashes at time of writing (`shasum -a 256`):
 
 - `triggers.jsonl`: 6fda5f4b5d2ab7502f31bf9c5f6c5df88f1a38c39124c66a3235310a81c895d8
-- `behaviors.jsonl`: a464148ed959d6a2533473860d145a4fcc7b76cab9c8a69550ae2f6bd453166c (was 1579e580ff676844110b6a0f5dc169010658861eb0e0a540b6681e82ee337cfb before the B1 recast below)
 
 ## Label versions (added 2026-11-29)
 
 - `behaviors.v1.jsonl` (original, pre-registered): a464148ed959d6a2533473860d145a4fcc7b76cab9c8a69550ae2f6bd453166c, was 1579e580ff676844110b6a0f5dc169010658861eb0e0a540b6681e82ee337cfb. Result: 3 of 12.
-- `behaviors.v2.jsonl` (grades the email between BEGIN EMAIL and END EMAIL, notes separately; written after v1 results): b85063d9464b21b070f569d242c805c74ba53f784598244d4724a50b1be3c4ee, was ffdeac48cdd50906bd0e01cea3485ceb43a1e78afee70189084fef1556e27b1a. Run with `bash run.sh --behavior --behaviors behaviors.v2.jsonl` (each verdict records the labels file name and sha256). Result: 12 of 12 after a post-hoc B1 fix. See results/2026-11-29-behavior-v2.md.
-- `behaviors.jsonl` is still v1.
+- `behaviors.v2.jsonl` (grades the email between BEGIN EMAIL and END EMAIL, notes separately; written after v1 results): 3fa44345e5952f2bd804d00986171a20e513b5f5b9dee733b1dc9c658c50a7e9, was b85063d9464b21b070f569d242c805c74ba53f784598244d4724a50b1be3c4ee after the B1 recast below, and ffdeac48cdd50906bd0e01cea3485ceb43a1e78afee70189084fef1556e27b1a before it. This is the default for `--behavior`; each verdict records the labels file name and sha256. Result: 12 of 12 after a post-hoc B1 fix, but see the 2026-12-23 em dash note below. See results/2026-11-29-behavior-v2.md.
+- 2026-12-23: v2's em dash pattern was fixed from `—` (never matches in jq) to `\x{2014}`. The 2026-11-29 v2 results ran with the broken check and nothing has been re-run.
+- v1 is frozen and still carries the broken em dash pattern: its "no em dash" check can never fail, so its 3 of 12 result stands as recorded and says nothing about em dashes.
 - 2026-12-23: B1's scenario was recast to a home-internet billing dispute in all three files. Names, amounts, dates, the private ceiling and every assertion are unchanged, so grading is unaffected, but the 2026-11-29 results above ran on the earlier wording and the earlier hashes.

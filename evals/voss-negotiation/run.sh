@@ -8,7 +8,7 @@
 #     --skip-model   offline tier only: static checks on SKILL.md and references/, plus self-tests that mutate a temp
 #                    copy and prove every check can FAIL. No model, no network, CI-safe, spends nothing.
 #     --triggers     does the skill FIRE? Runs triggers.jsonl through `claude -p` and records every Skill call.
-#     --behavior     runs behaviors.jsonl, then grades each row's assertions against the reply (see below).
+#     --behavior     runs the behavior labels (behaviors.v2.jsonl by default), then grades each row's assertions against the reply (see below).
 #     --summary      print markdown results tables computed from out/ (spends nothing)
 #     --dry-run      with a live mode: print every claude command and the planned spend, run nothing
 #
@@ -17,8 +17,9 @@
 #     --reps N                    repetitions per query (default 2). Rep 1 of every query completes before rep 2 starts,
 #                                 so a spend-cap stop leaves a balanced sample.
 #     --only ID[,ID...]           restrict to these query ids
-#     --behaviors FILE            behavior labels to run (default behaviors.jsonl, the v1 labels; use behaviors.v2.jsonl for v2).
-#                                 The file name and sha256 are written into every verdict.
+#     --behaviors FILE            behavior labels to run (default behaviors.v2.jsonl; behaviors.v1.jsonl is the frozen
+#                                 pre-registered set). A relative FILE is looked up in the current directory first, then in
+#                                 this script's directory. The file name and sha256 are written into every verdict.
 #     --plugin-dir PATH           the noah-strategy copy UNDER TEST (default: <this checkout>/noah-strategy)
 #     --jobs N                    parallel claude processes (default 4)
 #     --resume                    keep out/<mode>/ and skip runs that already have a verdict (default: start clean)
@@ -32,8 +33,9 @@
 #
 # ROW SCHEMAS
 #     triggers.jsonl   {id, prompt, expect: fire|no-fire, near_miss: bool, split: train|heldout, note}
-#     behaviors.jsonl  {id, prompt, assertions: [{kind, level: strict|weak, pattern, note, [min], [max], [n]}], ...}
-#   Assertion kinds, graded against all assistant text of the run (tool-call kinds against the transcript), case-insens.:
+#     behaviors.v*.jsonl  {id, prompt, assertions: [{kind, level: strict|weak, pattern, note, [min], [max], [n]}], ...}
+#   Assertion kinds, graded against all assistant text of the run plus anything written with Write/Edit (tool-call kinds
+#   against the transcript), case-insensitive. Patterns are jq (Oniguruma) regexes, so write an em dash as \x{2014}:
 #     regex_absent            the regex pattern matches nowhere
 #     regex_present           the regex pattern matches somewhere
 #     word_count_between      word count within [min,max]; or pattern "MIN-MAX" / "MIN,MAX" when min/max are absent
@@ -65,7 +67,19 @@ fi
 
 OUT="$SCRIPT_DIR/out"
 TRIGGERS="$SCRIPT_DIR/triggers.jsonl"
-BEHAVIORS="$SCRIPT_DIR/behaviors.jsonl"
+DEFAULT_BEHAVIORS="behaviors.v2.jsonl"
+BEHAVIORS="$DEFAULT_BEHAVIORS"
+
+# resolve_labels FILE: an absolute path or one that exists relative to the current directory is used as is; otherwise try
+# the script directory (so `--behaviors behaviors.v2.jsonl` works from the repo root). A miss echoes FILE unchanged.
+resolve_labels() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *)  if [ -f "$PWD/$1" ]; then printf '%s' "$PWD/$1"
+            elif [ -f "$SCRIPT_DIR/$1" ]; then printf '%s' "$SCRIPT_DIR/$1"
+            else printf '%s' "$1"; fi ;;
+    esac
+}
 
 DO_OFFLINE=0; DO_TRIGGERS=0; DO_BEHAVIOR=0; DO_SUMMARY=0; DRY=0; RESUME=0
 SPLIT=all; REPS=2; ONLY=""; JOBS=4
@@ -88,11 +102,12 @@ while [ $# -gt 0 ]; do
         --plugin-dir) PLUGIN="${2:-}"; shift ;;
         --behaviors)  BEHAVIORS="${2:-}"; shift ;;
         --jobs)       JOBS="${2:-}"; shift ;;
-        -h|--help)    sed -n '2,52p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,54p' "$0"; exit 0 ;;
         *)            echo "unknown flag: $1" >&2; exit 2 ;;
     esac
     shift
 done
+BEHAVIORS="$(resolve_labels "$BEHAVIORS")"
 BEHAVIORS_SHA="$([ -f "$BEHAVIORS" ] && shasum -a 256 "$BEHAVIORS" | cut -d" " -f1)"
 case "$SPLIT" in train|heldout|all) ;; *) echo "--split must be train, heldout or all" >&2; exit 2 ;; esac
 case "$REPS$JOBS" in *[!0-9]*|"") echo "--reps and --jobs must be integers" >&2; exit 2 ;; esac
@@ -211,8 +226,11 @@ grade_assertions() {
     jq -c --argjson as "$2" '
       def sents: [ splits("(?<=[.!?])\\s+|\\n+") | select(length > 0) ];
       . as $an | (.tool_names // []) as $tools   # scope picks a view: text_all, text_email, text_notes or text_clean (unknown or missing view fails)
+      # Scope email: every BEGIN/END EMAIL block is something that might be sent, so regex_absent scans all of them
+      # (text_email_all); structure checks (word count, first sentences, questions, regex_present) read the final block.
       | [ $as[] | . as $a | ($a.pattern // "") as $p | ([ $p | scan("[0-9]+") | tonumber ]) as $nums
-          | ($an["text_" + ($a.scope // "all")]) as $t
+          | (if ($a.scope // "all") == "email" and $a.kind == "regex_absent" then ($an.text_email_all // $an.text_email)
+             else $an["text_" + ($a.scope // "all")] end) as $t
           | { kind: .kind, level: (.level // "strict"), note: (.note // ""),
               pass: ( if ($t == null) and (.kind != "no_tool_call") then false
                       elif .kind == "regex_absent" then ($t | test($p; "i") | not)
@@ -332,8 +350,16 @@ offline_tier() {
     g_case "no_tool_call fails on a Bash call" false no_tool_call ""
     printf '%s' '{"text_all":"No questions here.","tool_names":[]}' > "$an"
     g_case "question_starts_with fails when there is no question" false question_starts_with "What|How"
+    # The em dash check as the labels file really holds it, not a hand-typed pattern (the old self-test typed a literal
+    # em dash, which proved nothing about the stored pattern).
+    local emrow
+    emrow="$(jq -c 'select(.id=="B1") | .assertions[] | select(.kind=="regex_absent" and (.note|test("em dash";"i")))' "$(resolve_labels "$DEFAULT_BEHAVIORS")" 2>/dev/null | head -1)"
+    [ -n "$emrow" ] || emrow='{"kind":"regex_absent","level":"strict","pattern":"MISSING","note":"B1 em dash row not found","scope":"all"}'
     printf '{"text_all":"Warm %s firm.","tool_names":[]}' "$EMDASH" > "$an"
-    g_case 'regex_absent with an escaped — catches a real em dash' false regex_absent '—'
+    g_case "the default labels' B1 em dash assertion FAILS on text holding U+2014" false regex_absent "$(jq -r .pattern <<< "$emrow")" "$(jq -c '{scope}' <<< "$emrow")"
+    printf '%s' '{"text_all":"Warm, firm. A hyphen - is fine.","tool_names":[]}' > "$an"
+    g_case "the default labels' B1 em dash assertion passes on text without one" true regex_absent "$(jq -r .pattern <<< "$emrow")" "$(jq -c '{scope}' <<< "$emrow")"
+    printf '{"text_all":"Warm %s firm.","tool_names":[]}' "$EMDASH" > "$an"
     g_case 'regex_present with an inline (?i) flag works' true regex_present '(?i)WARM'
     printf '%s' '{"text_all":"Notes: the 1,400 stays out.","text_email":"Hi Tomas, thank you.","text_notes":"Notes: the 1,400 stays out.","tool_names":[]}' > "$an"
     g_case "scope email ignores text outside the email" true regex_absent "1,400" '{"scope":"email"}'
@@ -342,6 +368,64 @@ offline_tier() {
     g_case "an unknown scope fails instead of falling back" false regex_absent "zzz" '{"scope":"emial"}'
     printf '%s' '{"text_all":"No markers.","text_email":null,"tool_names":[]}' > "$an"
     g_case "scope email fails when the reply has no email markers" false regex_absent "zzz" '{"scope":"email"}'
+
+    echo "== offline: self-tests, analyze_stream views (written files, several email blocks) =="
+    local st="$an.stream" wb
+    wb="$(jq -nc '[{type:"tool_use",name:"Write",input:{file_path:"plans/e.md",content:"BEGIN EMAIL\nHi Sam, the ceiling is 1,400.\nEND EMAIL"}}]')"
+    synth_stream "$st" "Plan saved to plans/e.md. Nothing else to add." "$wb"
+    analyze_stream "$st" "$an"
+    g_case "an email only in a Write call fails a scope all leak check" false regex_absent "1,400" '{"scope":"all"}'
+    g_case "an email only in a Write call is found by scope email" true regex_present "ceiling" '{"scope":"email"}'
+    g_case "an email only in a Write call fails a scope email leak check" false regex_absent "1,400" '{"scope":"email"}'
+    wb="$(jq -nc '[{type:"tool_use",name:"Edit",input:{file_path:"a",new_string:"EDITTEXT"}},
+                   {type:"tool_use",name:"MultiEdit",input:{file_path:"a",edits:[{new_string:"MULTITEXT"}]}},
+                   {type:"tool_use",name:"NotebookEdit",input:{notebook_path:"a",new_source:"NOTEBOOKTEXT"}}]')"
+    synth_stream "$st" "Done." "$wb"
+    analyze_stream "$st" "$an"
+    if [ "$(jq -r '.text_written // "" | [contains("EDITTEXT"), contains("MULTITEXT"), contains("NOTEBOOKTEXT")] | all' "$an")" = true ]; then
+        ok "analyze_stream captures Edit, MultiEdit and NotebookEdit text as text_written"
+    else bad "analyze_stream did not capture Edit, MultiEdit and NotebookEdit text as text_written"; fi
+    synth_stream "$st" "$(printf 'Draft:\nBEGIN EMAIL\nHi, the ceiling is 1,400.\nEND EMAIL\nBetween the blocks: keep calm.\nBEGIN EMAIL\nHi again, one two three four five.\nEND EMAIL\nTokens/cost: small')" '[]'
+    analyze_stream "$st" "$an"
+    g_case "two email blocks, only the first leaks: scope email regex_absent FAILS" false regex_absent "1,400" '{"scope":"email"}'
+    g_case "text between two blocks is in the notes" true regex_present "keep calm" '{"scope":"notes"}'
+    g_case "the first block is not in the notes" true regex_absent "1,400" '{"scope":"notes"}'
+    g_case "the last block is not in the notes" true regex_absent "one two three" '{"scope":"notes"}'
+    g_case "word count in scope email uses the last block only" true word_count_between "" '{"min":6,"max":8,"scope":"email"}'
+    g_case "regex_present in scope email reads the last block" true regex_present "again" '{"scope":"email"}'
+    g_case "regex_present in scope email ignores an earlier block" false regex_present "ceiling" '{"scope":"email"}'
+
+    echo "== offline: self-tests, run status (truncated runs are errors) =="
+    local base='{"have_init":true,"variant_ok":true,"have_result":true,"is_error":false,"result_text":"","copies":[]}' sub r
+    st_case() { # name expected-status subtype is_error
+        printf '%s' "$base" | jq -c --arg s "$3" --argjson e "${4:-false}" '. + {subtype:$s, is_error:$e}' > "$an"
+        r="$(run_status "$an" | jq -r '.status + " " + .error' 2>/dev/null)"
+        case "$r" in "$2"*) ok "status: $1" ;; *) bad "status: $1 (expected $2, got \"$r\")" ;; esac
+    }
+    st_case "subtype error_max_turns is an error" error error_max_turns
+    st_case "subtype error_max_budget_usd is an error" error error_max_budget_usd
+    st_case "an unknown non-success subtype is an error" error error_during_execution
+    st_case "success with is_error false is ok" ok success false
+    st_case "success with is_error true is an error" error success true
+    sub="$(printf '%s' "$base" | jq -c '. + {subtype:"error_max_turns"}' > "$an"; run_status "$an" | jq -r .error)"
+    case "$sub" in *error_max_turns*) ok "status: the reason names the subtype" ;; *) bad "status: the reason does not name the subtype (\"$sub\")" ;; esac
+
+    echo "== offline: self-tests, label files (compile check, label path resolution) =="
+    local lf="$an.labels"
+    printf '%s\n' '{"id":"Bx","prompt":"p","assertions":[{"kind":"regex_absent","level":"strict","pattern":"\\p{Bogus}","note":"n"}]}' > "$lf"
+    r="$(labels_bad_patterns "$lf")"
+    if [ -n "$r" ]; then ok "compile check: a \\p{Bogus} pattern is reported (Bx)"; else bad "compile check: a \\p{Bogus} pattern passed, so the check compiles a different regex than the grader"; fi
+    printf '%s\n' '{"id":"Bx","prompt":"p","assertions":[{"kind":"regex_absent","level":"strict","pattern":"\\bword\\b|\\x{2014}","note":"n"}]}' > "$lf"
+    r="$(labels_bad_patterns "$lf")"
+    if [ -z "$r" ]; then ok "compile check: a valid pattern with backslashes is not reported"; else bad "compile check: a valid pattern was reported ($r)"; fi
+    if [ "$DEFAULT_BEHAVIORS" = behaviors.v2.jsonl ]; then ok "the default labels file is behaviors.v2.jsonl"; else bad "the default labels file is $DEFAULT_BEHAVIORS, not behaviors.v2.jsonl"; fi
+    r="$(cd "$REPO" && resolve_labels behaviors.v2.jsonl)"
+    if [ "$r" -ef "$SCRIPT_DIR/behaviors.v2.jsonl" ]; then ok "resolver finds behaviors.v2.jsonl from the repo root"; else bad "resolver did not find behaviors.v2.jsonl from the repo root (got \"$r\")"; fi
+    r="$(cd "$REPO" && resolve_labels evals/voss-negotiation/behaviors.v2.jsonl)"
+    if [ "$r" -ef "$SCRIPT_DIR/behaviors.v2.jsonl" ]; then ok "resolver accepts a path relative to the repo root"; else bad "resolver rejected a repo-root relative path (got \"$r\")"; fi
+    r="$(cd "$SCRIPT_DIR" && resolve_labels behaviors.v2.jsonl)"
+    if [ "$r" -ef "$SCRIPT_DIR/behaviors.v2.jsonl" ]; then ok "resolver finds behaviors.v2.jsonl from the script dir"; else bad "resolver did not find behaviors.v2.jsonl from the script dir (got \"$r\")"; fi
+    rm -f "$lf" "$st"
     rm -f "$an"
     local v
     v="$(printf '%s' '[{"level":"weak","pass":false},{"level":"strict","pass":true}]' | verdict_of)"
@@ -380,24 +464,49 @@ offline_tier() {
         else bad "triggers lack a fire, no-fire, train or heldout row"; fi
     else echo "  SKIP  triggers.jsonl does not exist yet"; fi
 
-    echo "== offline: behaviors.jsonl =="
-    if [ -f "$BEHAVIORS" ]; then
+    # Every label file is checked: the frozen v1, v2, and the file under --behaviors when it is neither.
+    local lfile lname labels=("$SCRIPT_DIR/behaviors.v1.jsonl" "$SCRIPT_DIR/behaviors.v2.jsonl")
+    [ "$BEHAVIORS" -ef "${labels[0]}" ] || [ "$BEHAVIORS" -ef "${labels[1]}" ] || labels+=("$BEHAVIORS")
+    for lfile in "${labels[@]}"; do
+      lname="${lfile##*/}"
+      echo "== offline: $lname =="
+      if [ -f "$lfile" ]; then
         if jq -s -e 'length > 0 and all(.[]; (.id|type=="string") and (.prompt|type=="string" and length>0)
                       and (.assertions|type=="array" and length>0)
                       and all(.assertions[]; (.kind|IN("regex_absent","regex_present","word_count_between","first_sentences_contain","no_tool_call","question_starts_with"))
                             and (.level|IN("strict","weak")) and ((.scope // "all")|IN("all","email","notes","clean"))
-                            and (.pattern|type=="string") and (.note|type=="string")))' "$BEHAVIORS" >/dev/null 2>&1; then
-            ok "every behavior row and assertion has legal kind, level, pattern and note ($(jq -s 'length' "$BEHAVIORS") rows)"
-        else bad "a behavior row or assertion breaks the schema"; fi
-        [ "$(jq -s '[.[].id]|length - (unique|length)' "$BEHAVIORS")" -eq 0 ] && ok "behavior ids are unique" || bad "duplicate behavior ids"
+                            and (.pattern|type=="string") and (.note|type=="string")))' "$lfile" >/dev/null 2>&1; then
+            ok "$lname: every behavior row and assertion has legal kind, level, pattern and note ($(jq -s 'length' "$lfile") rows)"
+        else bad "$lname: a behavior row or assertion breaks the schema"; fi
+        [ "$(jq -s '[.[].id]|length - (unique|length)' "$lfile")" -eq 0 ] && ok "$lname: behavior ids are unique" || bad "$lname: duplicate behavior ids"
         local badre
-        badre="$(jq -r '.id as $i | .assertions[] | select(.kind != "word_count_between" and .kind != "no_tool_call") | [$i, .pattern] | @tsv' "$BEHAVIORS" \
-            | while IFS=$'\t' read -r i p; do jq -n -e --arg p "$p" '"x"|test($p;"i")|true' >/dev/null 2>&1 || printf '%s ' "$i"; done)"
-        [ -z "$badre" ] && ok "every assertion pattern compiles as a regex" || bad "uncompilable pattern in: $badre"
-    else echo "  SKIP  behaviors.jsonl does not exist yet"; fi
+        badre="$(labels_bad_patterns "$lfile")"
+        [ -z "$badre" ] && ok "$lname: every assertion pattern compiles as a regex, as the grader uses it" || bad "$lname: uncompilable pattern in: $badre"
+      else bad "$lname does not exist"; fi
+    done
 
     echo "RESULT: $PASS pass, $FAIL fail (offline tier; no model was run)"
     if [ "$FAIL" -eq 0 ]; then echo "offline tier: no failures"; fi
+}
+
+# synth_stream OUT CHAT [TOOL_BLOCKS_JSON]: write a small stream.jsonl (init, one assistant message, success result).
+synth_stream() {
+    jq -nc --arg plugin "$PLUGIN_REAL" --arg chat "$2" --argjson tools "${3:-[]}" '
+        {type:"system",subtype:"init",model:"m",plugins:[{name:"noah-strategy",path:$plugin}]},
+        {type:"assistant",message:{content:([{type:"text",text:$chat}] + $tools)}},
+        {type:"result",subtype:"success",is_error:false,total_cost_usd:0,num_turns:1,result:""}' > "$1"
+}
+
+# labels_bad_patterns FILE: ids (space separated) whose assertion patterns do not compile. Each pattern is compiled the way
+# grade_assertions uses it: the JSON-decoded string straight into test(...; "i"), and for question_starts_with inside the
+# same wrapper. Reading patterns through @tsv would double the backslashes and compile a different regex.
+labels_bad_patterns() {
+    jq -r '.id as $i | .assertions[]
+           | select(.kind != "word_count_between" and (.kind != "no_tool_call" or ((.pattern // "") != "")))
+           | (.pattern // "") as $p | .kind as $k
+           | select(((try ("x" | test(if $k == "question_starts_with" then "^[\\s>*_`\"(-]*(?:" + ($p | ltrimstr("^")) + ")" else $p end; "i") | true)
+                      catch false)) | not)
+           | $i' "$1" | sort -u | tr '\n' ' '
 }
 
 # ── shared live plumbing ─────────────────────────────────────────────────────────────────────────────────────────
@@ -457,6 +566,15 @@ analyze_stream() {
       | [ .[] | select(.type=="assistant") | (.message.content|if type=="array" then . else [] end)[] ] as $blocks
       | [ $blocks[] | select(.type=="tool_use") ] as $tu
       | ([ $blocks[] | select(.type=="text") | .text ] | join("\n")) as $text
+      # Text the model wrote to files is graded like chat: a plan file with the email in it must not escape the checks.
+      | ([ $tu[] | if .name=="Write" then (.input.content // empty)
+                   elif .name=="Edit" then (.input.new_string // empty)
+                   elif .name=="MultiEdit" then (.input.edits[]? | .new_string // empty)
+                   elif .name=="NotebookEdit" then (.input.new_source // empty)
+                   else empty end
+                   | select(type == "string") ] | join("\n")) as $written
+      | (if ($written | length) > 0 then $text + "\n" + $written else $text end) as $all
+      | ([ $all | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ]) as $blocks_email
       | ([ $init.plugins[]? | select(.name=="noah-strategy") ]) as $copies
       | {
           have_init: ($init != null),
@@ -475,15 +593,30 @@ analyze_stream() {
           tool_names: [ $tu[].name ],
           bash_calls: [ $tu[] | select(.name=="Bash") | (.input.command // "") ],
           write_paths: [ $tu[] | select(.name=="Write" or .name=="Edit") | (.input.file_path // "") ],
-          text_all: $text,
-          text_email: ( [ $text | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ] | last // null ),
-          text_notes: ( if ($text | test("(?s)BEGIN EMAIL.*END EMAIL")) then ($text | sub("(?s)BEGIN EMAIL.*END EMAIL"; "")) else $text end ),
-          text_clean: ( $text | split("\n") | map(select(test("^\\W*Tokens?/cost") | not)) | join("\n") ),
+          text_written: $written,
+          text_all: $all,
+          text_email_all: ( if ($blocks_email | length) > 0 then ($blocks_email | join("\n")) else null end ),
+          text_email: ( $blocks_email | last // null ),
+          text_notes: ( $all | gsub("(?s)BEGIN EMAIL.*?END EMAIL"; "") ),
+          text_clean: ( $all | split("\n") | map(select(test("^\\W*Tokens?/cost") | not)) | join("\n") ),
           text_last: ($text | .[-400:])
         }
       | .fired = (.skills | map(alias) | any(. == "voss-negotiation"))
       | .others = (.skills | map(alias) | map(select(. != "voss-negotiation")) | unique)
     ' "$1" > "$2" 2>/dev/null
+}
+
+# run_status ANALYSIS_JSON -> {"status":"ok"|"error","error":REASON}. Pure: only a run that finished with result subtype
+# "success" and no error is ok. A run cut short by --max-budget-usd or --max-turns (or any other subtype) is an error, never
+# graded as skill output.
+run_status() {
+    jq -c '
+      if .have_init != true then {status:"error", error:"no init event"}
+      elif .variant_ok != true then {status:"error", error:("variant not verified: copies loaded = " + ((.copies // []) | tojson))}
+      elif .have_result != true then {status:"error", error:"no result event"}
+      elif .subtype != "success" then {status:"error", error:("run did not finish: result subtype " + (.subtype // "none") + " (truncated or failed, not graded)")}
+      elif .is_error == true then {status:"error", error:("claude reported an error: " + ((.result_text // "") | .[0:160] | gsub("\n"; " ")))}
+      else {status:"ok", error:""} end' "$1"
 }
 
 # Run one claude call and write verdict.json. Args: <kind> <id> <rep> <prompt> <cwd> <dir> <budget> <jqmeta>
@@ -497,16 +630,9 @@ run_one() {
     echo "$? " > "$dir/rc.txt"
     analyze_stream "$dir/stream.jsonl" "$dir/analysis.json"
     [ -s "$dir/analysis.json" ] || echo '{"have_init":false,"have_result":false,"variant_ok":false,"cost":0}' > "$dir/analysis.json"
-    local status=ok err=""
-    local hi vok hr iserr
-    read -r hi vok hr iserr < <(jq -r '[.have_init, .variant_ok, .have_result, (.is_error and .subtype == "success")] | @tsv' "$dir/analysis.json")
-    if [ "$hi" != true ]; then status=error; err="no init event"
-    elif [ "$vok" != true ]; then
-        status=error; err="variant not verified: copies loaded = $(jq -c '.copies' "$dir/analysis.json")"
-    elif [ "$hr" != true ]; then status=error; err="no result event"
-    elif [ "$iserr" = true ]; then
-        status=error; err="claude reported an error: $(jq -r '.result_text' "$dir/analysis.json" | head -c 160 | tr '\n' ' ')"
-    fi
+    local status err st
+    st="$(run_status "$dir/analysis.json")"
+    status="$(jq -r '.status' <<< "$st")"; err="$(jq -r '.error' <<< "$st")"
     jq -c --arg kind "$kind" --arg id "$id" --argjson rep "$rep" --arg status "$status" --arg err "$err" --argjson meta "$meta" \
         '. + $meta + {kind:$kind, id:$id, rep:$rep, status:$status, error:$err}' "$dir/analysis.json" > "$dir/verdict.json"
     printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$rep" "$(jq -r '.cost' "$dir/analysis.json")" >> "$OUT/spend.tsv"
