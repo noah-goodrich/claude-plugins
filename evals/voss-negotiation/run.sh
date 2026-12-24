@@ -17,6 +17,8 @@
 #     --reps N                    repetitions per query (default 2). Rep 1 of every query completes before rep 2 starts,
 #                                 so a spend-cap stop leaves a balanced sample.
 #     --only ID[,ID...]           restrict to these query ids
+#     --behaviors FILE            behavior labels to run (default behaviors.jsonl, the v1 labels; use behaviors.v2.jsonl for v2).
+#                                 The file name and sha256 are written into every verdict.
 #     --plugin-dir PATH           the noah-strategy copy UNDER TEST (default: <this checkout>/noah-strategy)
 #     --jobs N                    parallel claude processes (default 4)
 #     --resume                    keep out/<mode>/ and skip runs that already have a verdict (default: start clean)
@@ -63,7 +65,7 @@ fi
 
 OUT="$SCRIPT_DIR/out"
 TRIGGERS="$SCRIPT_DIR/triggers.jsonl"
-BEHAVIORS="${EVAL_BEHAVIORS:-$SCRIPT_DIR/behaviors.jsonl}"
+BEHAVIORS="$SCRIPT_DIR/behaviors.jsonl"
 
 DO_OFFLINE=0; DO_TRIGGERS=0; DO_BEHAVIOR=0; DO_SUMMARY=0; DRY=0; RESUME=0
 SPLIT=all; REPS=2; ONLY=""; JOBS=4
@@ -84,12 +86,14 @@ while [ $# -gt 0 ]; do
         --reps)       REPS="${2:-}"; shift ;;
         --only)       ONLY="$(printf '%s' "${2:-}" | tr ',' ' ')"; shift ;;
         --plugin-dir) PLUGIN="${2:-}"; shift ;;
+        --behaviors)  BEHAVIORS="${2:-}"; shift ;;
         --jobs)       JOBS="${2:-}"; shift ;;
         -h|--help)    sed -n '2,52p' "$0"; exit 0 ;;
         *)            echo "unknown flag: $1" >&2; exit 2 ;;
     esac
     shift
 done
+BEHAVIORS_SHA="$([ -f "$BEHAVIORS" ] && shasum -a 256 "$BEHAVIORS" | cut -d" " -f1)"
 case "$SPLIT" in train|heldout|all) ;; *) echo "--split must be train, heldout or all" >&2; exit 2 ;; esac
 case "$REPS$JOBS" in *[!0-9]*|"") echo "--reps and --jobs must be integers" >&2; exit 2 ;; esac
 if [ $((DO_TRIGGERS+DO_BEHAVIOR+DO_SUMMARY)) -eq 0 ]; then DO_OFFLINE=1; fi
@@ -181,13 +185,9 @@ static_checks() {
 grade_assertions() {
     jq -c --argjson as "$2" '
       def sents: [ splits("(?<=[.!?])\\s+|\\n+") | select(length > 0) ];
-      . as $an | (.tool_names // []) as $tools
+      . as $an | (.tool_names // []) as $tools   # scope picks a view: text_all, text_email, text_notes or text_clean (unknown or missing view fails)
       | [ $as[] | . as $a | ($a.pattern // "") as $p | ([ $p | scan("[0-9]+") | tonumber ]) as $nums
-          | (($a.scope // "all") as $sc
-             | if $sc == "email" then $an.email_body
-               elif $sc == "notes" then (if $an.email_body == null then $an.text_all else ($an.text_all | sub("(?s)BEGIN EMAIL.*END EMAIL"; "")) end)
-               elif $sc == "clean" then ($an.text_clean // $an.text_all)
-               else $an.text_all end) as $t
+          | ($an["text_" + ($a.scope // "all")]) as $t
           | { kind: .kind, level: (.level // "strict"), note: (.note // ""),
               pass: ( if ($t == null) and (.kind != "no_tool_call") then false
                       elif .kind == "regex_absent" then ($t | test($p; "i") | not)
@@ -221,7 +221,7 @@ expect_fail() {
     else bad "self-test: $2 did NOT make \"$1\" fail, so that check cannot be trusted"; fi
 }
 
-# mutate_case DESC CHECKNAME KIND ARG1 [ARG2]: copy the skill to a temp dir, mutate it, run static_checks, expect FAIL.
+# mutate_case DESC CHECKNAME KIND ARG1: copy the skill to a temp dir, mutate it, run static_checks, expect FAIL.
 #   KIND = sed (ARG1 sed script on SKILL.md) | append (ARG1 text appended to SKILL.md) | sedsup / sedver (sed on a reference)
 #          | version (ARG1 is the version string written into a copy of plugin.json)
 mutate_case() {
@@ -306,6 +306,13 @@ offline_tier() {
     printf '{"text_all":"Warm %s firm.","tool_names":[]}' "$EMDASH" > "$an"
     g_case 'regex_absent with an escaped — catches a real em dash' false regex_absent '—'
     g_case 'regex_present with an inline (?i) flag works' true regex_present '(?i)WARM'
+    printf '%s' '{"text_all":"Notes: the 1,400 stays out.","text_email":"Hi Tomas, thank you.","text_notes":"Notes: the 1,400 stays out.","tool_names":[]}' > "$an"
+    g_case "scope email ignores text outside the email" true regex_absent "1,400" '{"scope":"email"}'
+    g_case "scope all sees text outside the email" false regex_absent "1,400" '{"scope":"all"}'
+    g_case "scope notes sees the notes" true regex_present "stays out" '{"scope":"notes"}'
+    g_case "an unknown scope fails instead of falling back" false regex_absent "zzz" '{"scope":"emial"}'
+    printf '%s' '{"text_all":"No markers.","text_email":null,"tool_names":[]}' > "$an"
+    g_case "scope email fails when the reply has no email markers" false regex_absent "zzz" '{"scope":"email"}'
     rm -f "$an"
     local v
     v="$(printf '%s' '[{"level":"weak","pass":false},{"level":"strict","pass":true}]' | verdict_of)"
@@ -349,7 +356,8 @@ offline_tier() {
         if jq -s -e 'length > 0 and all(.[]; (.id|type=="string") and (.prompt|type=="string" and length>0)
                       and (.assertions|type=="array" and length>0)
                       and all(.assertions[]; (.kind|IN("regex_absent","regex_present","word_count_between","first_sentences_contain","no_tool_call","question_starts_with"))
-                            and (.level|IN("strict","weak")) and (.pattern|type=="string") and (.note|type=="string")))' "$BEHAVIORS" >/dev/null 2>&1; then
+                            and (.level|IN("strict","weak")) and ((.scope // "all")|IN("all","email","notes","clean"))
+                            and (.pattern|type=="string") and (.note|type=="string")))' "$BEHAVIORS" >/dev/null 2>&1; then
             ok "every behavior row and assertion has legal kind, level, pattern and note ($(jq -s 'length' "$BEHAVIORS") rows)"
         else bad "a behavior row or assertion breaks the schema"; fi
         [ "$(jq -s '[.[].id]|length - (unique|length)' "$BEHAVIORS")" -eq 0 ] && ok "behavior ids are unique" || bad "duplicate behavior ids"
@@ -379,6 +387,8 @@ live_setup() {
     if [ "$DRY" -eq 0 ]; then mkdir -p "$OUT"; touch "$OUT/spend.tsv"; fi
 }
 
+# true when recorded spend plus N more runs at BUDGET each could pass the total cap. Args: <n> <budget>
+would_exceed() { awk -v s="$(spent_total)" -v n="$1" -v b="$2" -v t="$TOTAL" 'BEGIN{exit !(s+n*b>t)}'; }
 spent_total() { [ -f "$OUT/spend.tsv" ] && awk -F'\t' '{s+=$4} END{printf "%.4f", s+0}' "$OUT/spend.tsv" || printf '0.0000'; }
 
 TIMEOUT=()
@@ -437,7 +447,8 @@ analyze_stream() {
           bash_calls: [ $tu[] | select(.name=="Bash") | (.input.command // "") ],
           write_paths: [ $tu[] | select(.name=="Write" or .name=="Edit") | (.input.file_path // "") ],
           text_all: $text,
-          email_body: ( [ $text | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ] | last // null ),
+          text_email: ( [ $text | match("(?s)BEGIN EMAIL[^\\n]*\\n(.*?)\\n[^\\n]*END EMAIL"; "g") | .captures[0].string ] | last // null ),
+          text_notes: ( if ($text | test("(?s)BEGIN EMAIL.*END EMAIL")) then ($text | sub("(?s)BEGIN EMAIL.*END EMAIL"; "")) else $text end ),
           text_clean: ( $text | split("\n") | map(select(test("^\\W*Tokens?/cost") | not)) | join("\n") ),
           text_last: ($text | .[-400:])
         }
@@ -458,11 +469,13 @@ run_one() {
     analyze_stream "$dir/stream.jsonl" "$dir/analysis.json"
     [ -s "$dir/analysis.json" ] || echo '{"have_init":false,"have_result":false,"variant_ok":false,"cost":0}' > "$dir/analysis.json"
     local status=ok err=""
-    if ! jq -e '.have_init' "$dir/analysis.json" >/dev/null; then status=error; err="no init event"
-    elif ! jq -e '.variant_ok' "$dir/analysis.json" >/dev/null; then
+    local hi vok hr iserr
+    read -r hi vok hr iserr < <(jq -r '[.have_init, .variant_ok, .have_result, (.is_error and .subtype == "success")] | @tsv' "$dir/analysis.json")
+    if [ "$hi" != true ]; then status=error; err="no init event"
+    elif [ "$vok" != true ]; then
         status=error; err="variant not verified: copies loaded = $(jq -c '.copies' "$dir/analysis.json")"
-    elif ! jq -e '.have_result' "$dir/analysis.json" >/dev/null; then status=error; err="no result event"
-    elif jq -e '.is_error and (.subtype == "success")' "$dir/analysis.json" >/dev/null; then
+    elif [ "$hr" != true ]; then status=error; err="no result event"
+    elif [ "$iserr" = true ]; then
         status=error; err="claude reported an error: $(jq -r '.result_text' "$dir/analysis.json" | head -c 160 | tr '\n' ' ')"
     fi
     jq -c --arg kind "$kind" --arg id "$id" --argjson rep "$rep" --arg status "$status" --arg err "$err" --argjson meta "$meta" \
@@ -492,7 +505,7 @@ behavior_tasks() {
 task_prompt() { jq -r --arg id "$2" 'select(.id==$id) | .prompt' "$([ "$1" = triggers ] && echo "$TRIGGERS" || echo "$BEHAVIORS")"; }
 task_meta() {
     if [ "$1" = triggers ]; then jq -c --arg id "$2" 'select(.id==$id) | {split,expect,near_miss}' "$TRIGGERS"
-    else jq -c --arg id "$2" 'select(.id==$id) | {split:(.split // "all")}' "$BEHAVIORS"; fi
+    else jq -c --arg id "$2" --arg f "${BEHAVIORS##*/}" --arg sha "$BEHAVIORS_SHA" 'select(.id==$id) | {split:(.split // "all"), labels_file:$f, labels_sha256:$sha}' "$BEHAVIORS"; fi
 }
 
 # Grade a behavior run after the call. Writes behavior.json. Args: <dir> <id>
@@ -513,7 +526,6 @@ run_kind() {
         behavior) file="$BEHAVIORS"; budget="$BCAP" ;;
     esac
     if [ ! -f "$file" ]; then echo "ERROR: $file does not exist" >&2; return 2; fi
-    tasks="$("${kind%s}_tasks" 2>/dev/null || true)"
     [ "$kind" = triggers ] && tasks="$(trigger_tasks)"
     [ "$kind" = behavior ] && tasks="$(behavior_tasks)"
     local count planned
@@ -538,9 +550,9 @@ run_kind() {
         dir="$OUT/$kind/$id-r$rep"; fx="$dir/fx"
         if [ "$RESUME" -eq 1 ] && [ -s "$dir/verdict.json" ]; then continue; fi
         # Wait for in-flight runs before judging the cap, so the check sees their real cost.
-        if awk -v s="$(spent_total)" -v i="$inflight" -v b="$budget" -v t="$TOTAL" 'BEGIN{exit !(s+(i+1)*b>t)}'; then
+        if would_exceed $((inflight+1)) "$budget"; then
             wait; inflight=0
-            if awk -v s="$(spent_total)" -v b="$budget" -v t="$TOTAL" 'BEGIN{exit !(s+b>t)}'; then
+            if would_exceed 1 "$budget"; then
                 echo "STOP: the next run could take spend past \$$TOTAL (recorded \$$(spent_total)); $kind is incomplete" >&2
                 stopped=1; break
             fi

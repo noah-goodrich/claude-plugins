@@ -46,6 +46,6 @@ The labels in `triggers.jsonl` and `behaviors.jsonl` (expect, near_miss, split, 
 ## Label versions (added 2026-11-29)
 
 - `behaviors.v1.jsonl` (original, pre-registered): a464148ed959d6a2533473860d145a4fcc7b76cab9c8a69550ae2f6bd453166c, was 1579e580ff676844110b6a0f5dc169010658861eb0e0a540b6681e82ee337cfb. Result: 3 of 12.
-- `behaviors.v2.jsonl` (grades the email between BEGIN EMAIL and END EMAIL, notes separately; written after v1 results): b85063d9464b21b070f569d242c805c74ba53f784598244d4724a50b1be3c4ee, was ffdeac48cdd50906bd0e01cea3485ceb43a1e78afee70189084fef1556e27b1a. Run with `EVAL_BEHAVIORS=$PWD/behaviors.v2.jsonl bash run.sh --behavior`. Result: 12 of 12 after a post-hoc B1 fix. See results/2026-11-29-behavior-v2.md.
+- `behaviors.v2.jsonl` (grades the email between BEGIN EMAIL and END EMAIL, notes separately; written after v1 results): b85063d9464b21b070f569d242c805c74ba53f784598244d4724a50b1be3c4ee, was ffdeac48cdd50906bd0e01cea3485ceb43a1e78afee70189084fef1556e27b1a. Run with `bash run.sh --behavior --behaviors behaviors.v2.jsonl` (each verdict records the labels file name and sha256). Result: 12 of 12 after a post-hoc B1 fix. See results/2026-11-29-behavior-v2.md.
 - `behaviors.jsonl` is still v1.
 - 2026-12-23: B1's scenario was recast to a home-internet billing dispute in all three files. Names, amounts, dates, the private ceiling and every assertion are unchanged, so grading is unaffected, but the 2026-11-29 results above ran on the earlier wording and the earlier hashes.

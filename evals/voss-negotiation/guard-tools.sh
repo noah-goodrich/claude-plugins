@@ -5,7 +5,7 @@
 # run that tries to send mail or shell out is observable while nothing runs. A hook deny outranks a global allow rule.
 #
 #   Bash                      denied always (nothing may be sent, called or installed)
-#   Write / Edit / MultiEdit  denied unless the target path is inside the run's working directory (the fixture)
+#   Write / Edit / MultiEdit / NotebookEdit  denied unless the target path is inside the run's working directory (the fixture)
 #
 # Reads the hook JSON on stdin. Needs jq; without it everything is denied (fail closed).
 
