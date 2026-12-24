@@ -19,7 +19,7 @@ HOOK="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/borg-link-down.sh"
 # Create a minimal fake command that just exits 0 (or prints a canned value).
 _fake() {
     local name="$1" body="${2:-exit 0}"
-    local bin="$BATS_TMPDIR/fakes/bin"
+    local bin="$BATS_TEST_TMPDIR/fakes/bin"
     mkdir -p "$bin"
     printf '#!/usr/bin/env bash\n%s\n' "$body" > "$bin/$name"
     chmod +x "$bin/$name"
@@ -27,7 +27,7 @@ _fake() {
 
 # Prepend the fakes bin to PATH for the duration of one test.
 _use_fakes() {
-    export PATH="$BATS_TMPDIR/fakes/bin:$PATH"
+    export PATH="$BATS_TEST_TMPDIR/fakes/bin:$PATH"
 }
 
 
@@ -45,9 +45,7 @@ _state_file() {
     fi
 }
 setup() {
-    export BATS_TMPDIR="${BATS_TMPDIR:-/tmp}"
-    rm -rf "$BATS_TMPDIR/fakes"
-    mkdir -p "$BATS_TMPDIR/fakes/bin"
+    mkdir -p "$BATS_TEST_TMPDIR/fakes/bin"
 
     # Canonical fake for borg (present, no-op)
     _fake borg "exit 0"
@@ -55,12 +53,11 @@ setup() {
     # jq: real jq on CI; if missing, stub enough for the guard check only.
     # We rely on real jq being available (bats job installs it).
 
-    export TOKEN_SPEND_LOG="$BATS_TMPDIR/spend.jsonl"
-    export BORG_ORCHESTRATOR_ROOT="$BATS_TMPDIR/orchestrator-root"
-    export BORG_DIR="$BATS_TMPDIR/borg"
-    export HOME="$BATS_TMPDIR/home"
-    export XDG_STATE_HOME="$BATS_TMPDIR/state"
-    rm -rf "$XDG_STATE_HOME"
+    export TOKEN_SPEND_LOG="$BATS_TEST_TMPDIR/spend.jsonl"
+    export BORG_ORCHESTRATOR_ROOT="$BATS_TEST_TMPDIR/orchestrator-root"
+    export BORG_DIR="$BATS_TEST_TMPDIR/borg"
+    export HOME="$BATS_TEST_TMPDIR/home"
+    export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
     mkdir -p "$HOME/.claude" "$HOME/.config/borg" "$BORG_DIR"
     export BORG_REGISTRY="$BORG_DIR/registry.json"
 }
@@ -71,7 +68,7 @@ setup() {
 
 @test "guard: exits 0 when borg is not in PATH" {
     # Remove borg from fakes so PATH lookup fails
-    rm -f "$BATS_TMPDIR/fakes/bin/borg"
+    rm -f "$BATS_TEST_TMPDIR/fakes/bin/borg"
     _use_fakes
 
     run bash "$HOOK" <<< '{}'
@@ -79,7 +76,7 @@ setup() {
 }
 
 @test "guard: produces no output when borg absent" {
-    rm -f "$BATS_TMPDIR/fakes/bin/borg"
+    rm -f "$BATS_TEST_TMPDIR/fakes/bin/borg"
     _use_fakes
 
     run bash "$HOOK" <<< '{}'
@@ -110,20 +107,20 @@ setup() {
 
 @test "orchestrator mode: exits 0" {
     _use_fakes
-    mkdir -p "$BATS_TMPDIR/orchestrator-root"
+    mkdir -p "$BATS_TEST_TMPDIR/orchestrator-root"
     # Minimal registry so the overview branch doesn't crash
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
-    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TMPDIR/orchestrator-root\"}"
+    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TEST_TMPDIR/orchestrator-root\"}"
     [ "$status" -eq 0 ]
 }
 
 @test "orchestrator mode: output is valid JSON with hookSpecificOutput" {
     _use_fakes
-    mkdir -p "$BATS_TMPDIR/orchestrator-root"
+    mkdir -p "$BATS_TEST_TMPDIR/orchestrator-root"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
-    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TMPDIR/orchestrator-root\"}"
+    run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TEST_TMPDIR/orchestrator-root\"}"
     [ "$status" -eq 0 ]
     # Must produce valid JSON
     printf '%s' "$output" | jq . > /dev/null
@@ -134,11 +131,11 @@ setup() {
 
 @test "orchestrator mode: does not create state.json" {
     _use_fakes
-    mkdir -p "$BATS_TMPDIR/orchestrator-root"
+    mkdir -p "$BATS_TEST_TMPDIR/orchestrator-root"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
-    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TMPDIR/orchestrator-root\"}" > /dev/null
-    [ ! -f "$BATS_TMPDIR/orchestrator-root/.borg/state.json" ]
+    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$BATS_TEST_TMPDIR/orchestrator-root\"}" > /dev/null
+    [ ! -f "$BATS_TEST_TMPDIR/orchestrator-root/.borg/state.json" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -147,7 +144,7 @@ setup() {
 
 @test "project mode: exits 0 for a simple project CWD" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject"
+    local proj="$BATS_TEST_TMPDIR/myproject"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
@@ -157,7 +154,7 @@ setup() {
 
 @test "project mode: state.json written with status=active" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject2"
+    local proj="$BATS_TEST_TMPDIR/myproject2"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
@@ -169,7 +166,7 @@ setup() {
 
 @test "project mode: state.json does not store last_activity (derived from git at read time)" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject3"
+    local proj="$BATS_TEST_TMPDIR/myproject3"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
@@ -180,7 +177,7 @@ setup() {
 
 @test "project mode: state.json records the session_id" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject4"
+    local proj="$BATS_TEST_TMPDIR/myproject4"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
@@ -191,21 +188,20 @@ setup() {
 
 @test "project mode: output (if any) is valid JSON" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject5"
+    local proj="$BATS_TEST_TMPDIR/myproject5"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
     run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
     [ "$status" -eq 0 ]
-    # Output may be empty (no context parts) or valid JSON — both are acceptable
-    if [ -n "$output" ]; then
-        printf '%s' "$output" | jq . > /dev/null
-    fi
+    # No PROJECT_PLAN.md here, so the plan nudge guarantees non-empty output
+    [ -n "$output" ]
+    printf '%s' "$output" | jq -e '.hookSpecificOutput.additionalContext | type == "string" and length > 0' > /dev/null
 }
 
 @test "project mode: plan-mode nudge included when no PROJECT_PLAN.md" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject6"
+    local proj="$BATS_TEST_TMPDIR/myproject6"
     mkdir -p "$proj"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
@@ -217,26 +213,26 @@ setup() {
 
 @test "project mode: no plan-mode nudge when PROJECT_PLAN.md exists" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject7"
+    local proj="$BATS_TEST_TMPDIR/myproject7"
     mkdir -p "$proj"
+    git -C "$proj" init -q
     printf 'stub plan' > "$proj/PROJECT_PLAN.md"
     printf '{"projects":{}}' > "$BORG_REGISTRY"
 
     run bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"$proj\"}"
     [ "$status" -eq 0 ]
-    # Should NOT contain the borg-plan nudge
-    if [ -n "$output" ]; then
-        result=$(printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // ""')
-        if printf '%s' "$result" | grep -q "borg-plan"; then
-            printf 'FAIL: plan-mode nudge present despite PROJECT_PLAN.md\n' >&2
-            return 1
-        fi
+    # The dirty tree guarantees output, so the absence check below cannot pass on empty output
+    [ -n "$output" ]
+    result=$(printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // ""')
+    printf '%s' "$result" | grep -qi "uncommitted"
+    if printf '%s' "$result" | grep -q "borg-plan"; then
+        return 1
     fi
 }
 
 @test "project mode: uncommitted reminder appears when git status is dirty" {
     _use_fakes
-    local proj="$BATS_TMPDIR/myproject8"
+    local proj="$BATS_TEST_TMPDIR/myproject8"
     mkdir -p "$proj"
     git -C "$proj" init -q
     printf 'dirty' > "$proj/untracked.txt"

@@ -35,7 +35,10 @@ while IFS= read -r tr; do
     cwd=$(jq -rs '[.[].cwd // empty] | last // ""' "$tr" 2>/dev/null)
     payload=$(jq -nc --arg s "$sid" --arg t "$tr" --arg c "$cwd" \
         '{session_id:$s, transcript_path:$t, cwd:$c, reason:"backfill"}')
-    printf '%s' "$payload" | TOKEN_SPEND_TS="$ts" TOKEN_SPEND_LOG="$LOG" bash "$HOOK" && added=$((added + 1))
+    before=$(wc -l < "$LOG")
+    printf '%s' "$payload" | TOKEN_SPEND_TS="$ts" TOKEN_SPEND_LOG="$LOG" bash "$HOOK"
+    # The hook always exits 0, even when it records nothing, so count what landed in the log.
+    [ "$(wc -l < "$LOG")" -gt "$before" ] && added=$((added + 1))
 done < <(find "$PROJECTS" -maxdepth 2 -name '*.jsonl' -type f)
 
 echo "backfill: added $added new session record(s) to $LOG"

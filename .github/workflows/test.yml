@@ -88,6 +88,12 @@ jobs:
       - name: shellcheck — token-spend-log.sh
         run: shellcheck --severity=warning token-cost/hooks/token-spend-log.sh
 
+      - name: shellcheck — backfill-spend.sh
+        run: shellcheck --severity=warning token-cost/scripts/backfill-spend.sh
+
+      - name: shellcheck — truncate-tool-output.sh
+        run: shellcheck --severity=warning token-cost/hooks/truncate-tool-output.sh
+
       - name: shellcheck — show-file.sh
         run: shellcheck --severity=warning dev-tools/skills/show-file/show-file.sh
 
@@ -99,6 +105,12 @@ jobs:
 
       - name: BATS — token-spend-log
         run: bats token-cost/hooks/test/token-spend-log.bats
+
+      - name: BATS — truncate-tool-output
+        run: bats token-cost/hooks/test/truncate-tool-output.bats
+
+      - name: BATS — backfill-spend
+        run: bats token-cost/scripts/test/backfill-spend.bats
 
       - name: BATS — show-file (throwaway tmux server)
         run: bats dev-tools/skills/show-file/test/show-file.bats
