@@ -1,6 +1,6 @@
 ---
 name: voss-negotiation
-description: Plan and draft a negotiation (email, call script, fallback ladder) built on Chris Voss's Never Split the Difference, with evidence-checked supplements: specific thanks, one concrete ask, a plan question for the rep, and a concession ladder. Use for hardship or fee-forgiveness requests, vendor or timeshare disputes, bill reductions, refunds, and any "ask a company for something they would rather not give" task. Drafts only; never sends.
+description: 'Plan and draft a negotiation (email, call script, fallback ladder) built on Chris Voss''s Never Split the Difference, with evidence-checked supplements: specific thanks, one concrete ask, a plan question for the rep, and a concession ladder. Use for hardship or fee-forgiveness requests, vendor or timeshare disputes, bill reductions, refunds, and any "ask a company for something they would rather not give" task. Drafts only; never sends.'
 ---
 
 # Voss negotiation skill
@@ -36,10 +36,10 @@ Email is a weak channel for asking a stranger for a concession (in one explorato
 
 ## Step 2: the email (about 250 to 300 words)
 
-1. Specific thanks for something they actually did, then own our side of the silence in plain words. (Thanks for help already given is the tested form; thanks in advance is untested.) No labels like "It seems like".
+1. Specific thanks for something they actually did, then, only if the apology rule in "Rules that always apply" says we own something, name that specific outcome in plain words (do not apologize for silence we had reasons for). (Thanks for help already given is the tested form; thanks in advance is untested.) No labels like "It seems like".
 2. Short factual story with dates: the hardship in about three sentences, outside our control, one clause per hard event. Mention the most sensitive item once, only to explain what it blocked.
 3. What changed, in one concrete image.
-4. One direct, specific request, stated first by us rather than left for them to name (the evidence favors moving first when the ask is moderate; extreme opening anchors raise impasse and anger).
+4. One direct, specific request, stated first by us when Step 1 item 10 says we should move first (a moderate ask, or a trip or service rather than a price). When they hold the pricing information and we do not, do not name a number: ask what they can offer and let them name it first. Never open with an extreme anchor, which raises impasse and anger.
 5. A "what would it take" or "what would a plan look like" question that ties the request to the account fix, so the rep has something to take to an approver. Avoid "why". Avoid commands ("you need to", "you must"); in one large field study directive words cut resolution while firm statements about one's own position helped.
 6. Ask who should call whom ("Would it be better for me to call you, or for you to arrange a time to call me?") and give phone number and time windows with the time zone.
 7. One closing thanks. One thanks at the start and one at the end is enough; three rounds of thanks read as technique.

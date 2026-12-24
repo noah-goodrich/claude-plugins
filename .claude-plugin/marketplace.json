@@ -22,7 +22,7 @@
     },
     {
       "name": "noah-strategy",
-      "description": "Strategic analysis and executive brief production. Build-vs-buy evaluations, competitive landscape analysis, technology assessments, and architecture decision records.",
+      "description": "Strategic analysis and executive brief production, plus negotiation planning. Build-vs-buy evaluations, competitive landscape analysis, technology assessments, architecture decision records, and Voss-style negotiation drafts.",
       "source": "./noah-strategy"
     },
     {

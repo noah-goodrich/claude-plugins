@@ -8,6 +8,8 @@ on:
       - "noah-writing-voice/**"
       - "evals/**"
       - "evals/research-tools/**"
+      - "evals/voss-negotiation/**"
+      - "noah-strategy/skills/voss-negotiation/**"
       - "**/test/**"
       - "build-plugins.sh"
       - "check-version-bumps.sh"
@@ -26,6 +28,8 @@ on:
       - "noah-writing-voice/**"
       - "evals/**"
       - "evals/research-tools/**"
+      - "evals/voss-negotiation/**"
+      - "noah-strategy/skills/voss-negotiation/**"
       - "**/test/**"
       - "build-plugins.sh"
       - "check-version-bumps.sh"
@@ -169,6 +173,13 @@ jobs:
       # plus the static epub contract, no model and no network. jq is preinstalled on ubuntu-latest.
       - name: Run research-tools eval offline tier — never the live modes
         run: bash evals/research-tools/run.sh --skip-model
+
+      # evals/voss-negotiation/run.sh has live modes (--triggers, --behavior) that call `claude`, spend money and need
+      # credentials CI does not hold; they must never be added here. Only --skip-model runs: static checks on the skill
+      # (strict YAML frontmatter via ruby, preinstalled on ubuntu-latest), self-tests and fixture checks, no model and no
+      # network. jq and coreutils are preinstalled on ubuntu-latest.
+      - name: Run voss-negotiation eval offline tier — never the live modes
+        run: bash evals/voss-negotiation/run.sh --skip-model
 
   # ---------------------------------------------------------------------------
   # Job 6: version-bump guard

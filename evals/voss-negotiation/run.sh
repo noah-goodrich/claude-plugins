@@ -178,6 +178,31 @@ static_checks() {
     if printf '%s' "$w" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
         echo "PASS  plugin.json version is semver ($w)"
     else echo "FAIL  plugin.json version is semver (got \"$w\")"; fi
+
+    # Strict YAML: the frontmatter must parse with a real YAML parser (Ruby's Psych, preinstalled on GitHub ubuntu-latest).
+    # The awk/sed reads above accept an unquoted ": " that strict parsers reject. No parser means FAIL, never a silent skip.
+    if ! command -v ruby >/dev/null 2>&1; then
+        echo "FAIL  frontmatter parses as strict YAML with string name and description (ruby not found, cannot check)"
+    elif awk 'NR==1&&$0!="---"{exit 1} NR==1{next} /^---$/{exit} {print}' "$sk" | ruby -ryaml -e '
+        d = YAML.safe_load(STDIN.read)
+        ok = d.is_a?(Hash) && %w[name description].all? { |k| d[k].is_a?(String) && !d[k].strip.empty? }
+        exit(ok ? 0 : 1)' 2>/dev/null; then
+        echo "PASS  frontmatter parses as strict YAML with string name and description"
+    else echo "FAIL  frontmatter parses as strict YAML with string name and description (frontmatter lines 2 to the closing ---)"; fi
+
+    # Step 2 item 1 must defer to the apology rule, not tell the writer to own the silence in every email.
+    ln="$(grep -n '^1\. Specific thanks' "$sk" | head -1 | cut -d: -f1)"; line="$(sed -n "${ln:-0}p" "$sk")"
+    if [ -z "$ln" ]; then echo "FAIL  Step 2 item 1 defers to the apology rule (item not found)"
+    elif printf '%s' "$line" | grep -qi 'own our side'; then echo "FAIL  Step 2 item 1 defers to the apology rule (line $ln says to own our side unconditionally)"
+    elif ! printf '%s' "$line" | grep -qi 'apology rule'; then echo "FAIL  Step 2 item 1 defers to the apology rule (line $ln does not cite the apology rule)"
+    else echo "PASS  Step 2 item 1 defers to the apology rule (line $ln)"; fi
+
+    # Step 2 item 4 must follow Step 1 item 10 (let them name the number first when they hold the pricing information).
+    ln="$(grep -n '^4\. One direct, specific request' "$sk" | head -1 | cut -d: -f1)"; line="$(sed -n "${ln:-0}p" "$sk")"
+    if [ -z "$ln" ]; then echo "FAIL  Step 2 item 4 follows the first-number rule (item not found)"
+    elif printf '%s' "$line" | grep -qi 'rather than left for them'; then echo "FAIL  Step 2 item 4 follows the first-number rule (line $ln says we always state it first)"
+    elif ! printf '%s' "$line" | grep -qi 'step 1 item 10'; then echo "FAIL  Step 2 item 4 follows the first-number rule (line $ln does not cite Step 1 item 10)"
+    else echo "PASS  Step 2 item 4 follows the first-number rule (line $ln)"; fi
 }
 
 # ── assertion grading ────────────────────────────────────────────────────────────────────────────────────────────
@@ -265,6 +290,10 @@ offline_tier() {
     mutate_case "renaming the Adjusted heading" "verification.md has Confirmed and Adjusted headings" sedver 's/^## Adjusted/## Changed/'
     mutate_case "a two part version" "plugin.json version is semver" version "1.2"
     mutate_case "a v prefixed version" "plugin.json version is semver" version "v1.2.3"
+    mutate_case "an unquoted colon space in the description" "frontmatter parses as strict YAML with string name and description" sed 's/^description:.*/description: Plan: draft Drafts only/'
+    mutate_case "an unterminated quote in the description" "frontmatter parses as strict YAML with string name and description" sed "s/^description:.*/description: 'Drafts only/"
+    mutate_case "restoring the own our side of the silence line" "Step 2 item 1 defers to the apology rule" sed 's/^1\. Specific thanks.*/1. Specific thanks for something they did, then own our side of the silence in plain words./'
+    mutate_case "restoring the always state it first line" "Step 2 item 4 follows the first-number rule" sed 's/^4\. One direct, specific request.*/4. One direct, specific request, stated first by us rather than left for them to name./'
     # A mutation that must NOT trip a check: a warned $0 mention stays PASS.
     local t out
     t="$(mktemp -d "${TMPDIR:-/tmp}/voss-eval-selftest.XXXXXX")"
