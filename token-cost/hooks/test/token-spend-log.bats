@@ -12,7 +12,9 @@
 #   8-9. Project attribution (Desktop / worktree)
 #  10. by_type — per-agent-type breakdown populated from meta.json siblings
 #  11. by_type — unknown fallback when meta.json is absent
-#  12. schema version bumped to 2
+#  12. schema version bumped to 3
+#  13. Pricing tiers — Opus 5 and Sonnet 5 are not billed at the generic fallback rate
+#  14. Cache-write TTL split — a 1h write prices at 2x input, a 5m write at 1.25x
 
 HOOK="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/token-spend-log.sh"
 FIXTURES="$(dirname "$BATS_TEST_FILENAME")/fixtures"
@@ -132,13 +134,13 @@ _mk_transcript() {
 # 3. Schema contract — required keys
 # ---------------------------------------------------------------------------
 
-@test "schema: record has schema=2" {
+@test "schema: record has schema=3" {
     local t="$BATS_TMPDIR/transcripts/schema.jsonl"
     _mk_transcript "$t" "claude-sonnet-4-5" 1000 500
 
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"/tmp/p\",\"transcript_path\":\"$t\"}" 2>/dev/null
     val=$(jq -r '.schema' "$TOKEN_SPEND_LOG")
-    [ "$val" = "2" ]
+    [ "$val" = "3" ]
 }
 
 @test "schema: record has ts field" {
@@ -495,4 +497,111 @@ _mk_meta() {
     bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"/tmp/p\",\"transcript_path\":\"$t\"}" 2>/dev/null
     val=$(jq -r '.subagents.est_cost_usd | type' "$TOKEN_SPEND_LOG")
     [ "$val" = "number" ]
+}
+
+
+# ---------------------------------------------------------------------------
+# 13-14. Pricing: model tiers and the cache-write TTL split
+#
+# These assert on est_cost_usd because the rate table is not otherwise observable.
+# Numbers are exact, not floors: a floor assertion cannot tell a 3x-wrong tier from a
+# right one, which is precisely the bug these cover. est_cost_usd is rounded to cents by
+# the hook, so every fixture below is sized to land on a clean value.
+#
+# Transcripts here carry the nested usage.cache_creation object that real Claude Code
+# transcripts have; _mk_transcript's flat form deliberately does not, which is what makes
+# it the pre-split fixture for the back-compat case.
+# ---------------------------------------------------------------------------
+
+# Usage: _mk_ttl_transcript <path> <model> <input> <output> <cc_1h> <cc_5m> <cache_read>
+_mk_ttl_transcript() {
+    local path="$1" model="$2" inp="$3" out="$4" h1="$5" m5="$6" cr="${7:-0}"
+    printf '{"message":{"role":"assistant","model":"%s","content":"hi","usage":{"input_tokens":%d,"output_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation":{"ephemeral_1h_input_tokens":%d,"ephemeral_5m_input_tokens":%d}}}}\n' \
+        "$model" "$inp" "$out" "$((h1 + m5))" "$cr" "$h1" "$m5" > "$path"
+}
+
+_cost_of_transcript() {
+    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"/tmp/p\",\"transcript_path\":\"$1\"}" 2>/dev/null
+    jq -r '.main.est_cost_usd' "$TOKEN_SPEND_LOG"
+}
+
+# The bug: "opus-5" did not match the opus-4-[6-9] arm, so every Opus 5 session fell through
+# to the generic "opus" fallback and was billed at the historical $15/$75 -- 3x high.
+@test "pricing: opus-5 bills at \$5/\$25, not the \$15/\$75 fallback" {
+    local t="$BATS_TMPDIR/transcripts/price-opus5.jsonl"
+    _mk_transcript "$t" "claude-opus-5" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "30" ]
+}
+
+# The bracketed 1M-context variant is the string Claude Code actually writes.
+@test "pricing: the opus-5[1m] model string hits the same tier" {
+    local t="$BATS_TMPDIR/transcripts/price-opus51m.jsonl"
+    _mk_transcript "$t" "claude-opus-5[1m]" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "30" ]
+}
+
+@test "pricing: opus-4-8 still bills at \$5/\$25" {
+    local t="$BATS_TMPDIR/transcripts/price-opus48.jsonl"
+    _mk_transcript "$t" "claude-opus-4-8" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "30" ]
+}
+
+# Older Opus must NOT be dragged onto the cheap tier by the widened regex.
+@test "pricing: opus-4-5 keeps the historical \$15/\$75" {
+    local t="$BATS_TMPDIR/transcripts/price-opus45.jsonl"
+    _mk_transcript "$t" "claude-opus-4-5" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "90" ]
+}
+
+# Sonnet 5 is CHEAPER than Sonnet 4.6, so the generic sonnet arm over-bills it.
+@test "pricing: sonnet-5 bills at \$2/\$10, not sonnet-4-6's \$3/\$15" {
+    local t="$BATS_TMPDIR/transcripts/price-sonnet5.jsonl"
+    _mk_transcript "$t" "claude-sonnet-5" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "12" ]
+}
+
+@test "pricing: sonnet-4-6 still bills at \$3/\$15" {
+    local t="$BATS_TMPDIR/transcripts/price-sonnet46.jsonl"
+    _mk_transcript "$t" "claude-sonnet-4-6" 1000000 1000000
+    [ "$(_cost_of_transcript "$t")" = "18" ]
+}
+
+# The case that matters most: same token count, same model, different TTL. A blanket
+# multiplier makes these two equal; the split makes the 1h record cost 1.6x the 5m one.
+# 1M cache-creation tokens on Opus 5: 5m = 1.25 x \$5 = \$6.25, 1h = 2 x \$5 = \$10.00.
+@test "ttl: a 1h cache write prices at 2x input" {
+    local t="$BATS_TMPDIR/transcripts/ttl-1h.jsonl"
+    _mk_ttl_transcript "$t" "claude-opus-5" 0 0 1000000 0 0
+    [ "$(_cost_of_transcript "$t")" = "10" ]
+}
+
+@test "ttl: a 5m cache write prices at 1.25x input" {
+    local t="$BATS_TMPDIR/transcripts/ttl-5m.jsonl"
+    _mk_ttl_transcript "$t" "claude-opus-5" 0 0 0 1000000 0
+    [ "$(_cost_of_transcript "$t")" = "6.25" ]
+}
+
+@test "ttl: a mixed record sums each half at its own rate" {
+    local t="$BATS_TMPDIR/transcripts/ttl-mixed.jsonl"
+    _mk_ttl_transcript "$t" "claude-opus-5" 0 0 1000000 1000000 0
+    [ "$(_cost_of_transcript "$t")" = "16.25" ]
+}
+
+# Records whose transcripts predate the nested cache_creation object have no split to read.
+# They must keep the old 5m assumption rather than being silently re-priced at 2x.
+@test "ttl: a transcript with no TTL split falls back to the 5m rate" {
+    local t="$BATS_TMPDIR/transcripts/ttl-absent.jsonl"
+    _mk_transcript "$t" "claude-opus-5" 0 0 1000000 0
+    [ "$(_cost_of_transcript "$t")" = "6.25" ]
+}
+
+@test "ttl: the split is recorded per model alongside the unchanged total" {
+    local t="$BATS_TMPDIR/transcripts/ttl-keys.jsonl"
+    _mk_ttl_transcript "$t" "claude-opus-5" 10 20 3000 1000 5
+
+    bash "$HOOK" <<< "{\"session_id\":\"s1\",\"cwd\":\"/tmp/p\",\"transcript_path\":\"$t\"}" 2>/dev/null
+    local m='.main.by_model["claude-opus-5"]'
+    [ "$(jq -r "$m.cache_creation_1h" "$TOKEN_SPEND_LOG")" = "3000" ]
+    [ "$(jq -r "$m.cache_creation_5m" "$TOKEN_SPEND_LOG")" = "1000" ]
+    [ "$(jq -r "$m.cache_creation"    "$TOKEN_SPEND_LOG")" = "4000" ]
 }
